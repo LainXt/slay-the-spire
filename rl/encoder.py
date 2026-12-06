@@ -5,7 +5,7 @@ from collections import Counter
 from local_policy import fallback_score, heart_prior
 from rl.schema import (
     ACTION_KIND_VOCAB, CAND_DIM, DECK_ITEM_DIM, GLOBAL_DIM, MAX_DECK_ITEMS, MAX_RELICS,
-    boss_id, entity_id, screen_id,
+    boss_id, canonical_event_token, entity_id, screen_id,
 )
 from run_strategy import (
     ROLE_CARDS, base_energy, deck_cards_list, deck_counts, has_exhaust_engine,
@@ -223,7 +223,15 @@ def _classify_and_encode_candidate(state, option, deck_counter, needs, prior_sco
             ent = card.get("id", token)
     elif screen == "EVENT":
         kind = "event_choice" if cmd == "choose" else (cmd if cmd in ACTION_KIND_VOCAB else "other")
-        ent = token
+        event_id = ss.get("event_id") or ss.get("event_name") or ""
+        lbl = token.partition(":")[2].strip() if ":" in token else token
+        opt_text = ""
+        if idx is not None:
+            opt_text = next(
+                (o.get("text", "") for o in ss.get("options", ()) if o.get("choice_index") == idx and not o.get("disabled")),
+                "",
+            )
+        ent = canonical_event_token(event_id, lbl, opt_text)
     else:
         kind = cmd if cmd in ACTION_KIND_VOCAB else "other"
 

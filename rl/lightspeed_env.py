@@ -137,8 +137,9 @@ class LightspeedIroncladEnv:
         if not actions:
             return False
         # Open treasure chest automatically unless Cursed Key makes skipping meaningful.
+        # In sts_lightspeed GameAction.cpp: idx1 == 0 calls openTreasureRoomChest(), idx1 == 1 leaves.
         if screen_code == 6 and not any(r["id"] == "Cursed Key" for r in snap["relics"]):
-            open_act = next((a for a in actions if a["idx1"] == 1), actions[0])
+            open_act = next((a for a in actions if a["idx1"] == 0), actions[0])
             self.gc.rl_execute_action(open_act["bits"])
             return True
         # Inside COMBAT_REWARD (2), auto-claim gold, emerald key, sapphire key (when A20 & missing),
@@ -284,10 +285,10 @@ class LightspeedIroncladEnv:
                 lbl = cards[idx]["name"] if 0 <= idx < len(cards) else f"card_{idx}"
                 actions.append({"action": "choose", "index": idx, "label": lbl})
                 action_bits.append(a["bits"])
-        elif screen_code == 6:  # CHEST (Cursed Key decision)
+        elif screen_code == 6:  # CHEST (Cursed Key decision: idx1==0 opens, idx1==1 leaves)
             screen = "CHEST"
             for a in raw_actions:
-                if a["idx1"] == 1:
+                if a["idx1"] == 0:
                     actions.append({"action": "choose", "index": len(actions), "label": "open"})
                 else:
                     actions.append({"action": "proceed"})
@@ -296,9 +297,17 @@ class LightspeedIroncladEnv:
             screen = SCREEN_MAP.get(screen_code, "EVENT")
             event_id = EVENT_ID_ALIASES.get(snap["cur_event"], snap["cur_event"])
             label_map = EVENT_OPTION_LABELS.get(event_id, {})
+            neow_options = snap.get("neow_options") or []
             opts = []
             for a in raw_actions:
-                lbl = label_map.get(a["idx1"], f"option_{a['idx1']}")
+                idx1 = a["idx1"]
+                if event_id == "Neow Event" and 0 <= idx1 < len(neow_options):
+                    nopt = neow_options[idx1]
+                    drawback = (nopt.get("drawback") or "").strip()
+                    bonus = (nopt.get("bonus") or "").strip()
+                    lbl = f"{drawback} {bonus}".strip() if drawback else bonus
+                else:
+                    lbl = label_map.get(idx1, f"option_{idx1}")
                 opts.append({"choice_index": len(actions), "disabled": False, "text": lbl, "label": lbl})
                 actions.append({"action": "choose", "index": len(actions), "label": lbl})
                 action_bits.append(a["bits"])

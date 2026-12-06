@@ -383,14 +383,14 @@ def event_score(state, option):
     token = option["token"]
     screen = state["screen_type"]
     if screen == "EVENT" and token.startswith(("neow event:", "neow:")):
-        label = token.split(":", 1)[1].strip()
+        label = token.split(":", 1)[1].strip().rstrip(".。")
         if label in {"talk", "交谈", "对话", "leave", "离开"}:
             return 1
         # Match whole, cost-free blessings. Paid offers can contain the same reward text.
         if label in {"obtain a random common relic", "获得一件随机普通遗物"}:
             return 5
         if label in {"enemies in your next three combats have 1 hp", "接下来的三场战斗中敌人只有 1 点生命",
-                     "enemies in your next 3 combats have 1 hp"}:
+                     "enemies in your next 3 combats have 1 hp", "obtain neow's lament"}:
             return 4.2
         if label in {"obtain 100 gold", "获得 100 金币"}:
             return 3.8
@@ -398,16 +398,16 @@ def event_score(state, option):
                      "选择一张无色牌"}:
             return 3.2
         if label in {"obtain a random rare card", "随机获得一张稀有牌", "choose a rare card to obtain",
-                     "选择一张稀有牌"}:
+                     "选择一张稀有牌", "choose a rare colorless card to obtain"}:
             return 3.4
-        if label in {"obtain 3 random potions", "获得 3 瓶药水"}:
+        if label in {"obtain 3 random potions", "obtain three potions", "获得 3 瓶药水"}:
             return 2 + min(2, sum(p["id"] == "Potion Slot" for p in state.get("potions", [])))
         if label in {"upgrade a card", "升级一张牌", "从牌组中移除一张牌", "remove a card from your deck",
-                     "transform a card", "变化一张牌"}:
+                     "remove a card", "transform a card", "变化一张牌"}:
             return 3
-        if re.fullmatch(r"(?:最大生命值|max hp)\s*\+\s*\d+", label):
+        if re.fullmatch(r"(?:最大生命值|max hp)\s*\+\s*\d+%?", label):
             return 2.2
-        if re.search(r"replace your starter relic|替换你的初始遗物", label):
+        if re.search(r"replace your starter relic|lose your starter relic|替换你的初始遗物", label):
             return 1.2 if state.get("class") == "IRONCLAD" else 2.8
         # Paid Neow offers (downside + major upside): evaluate upside minus penalty.
         has_curse = bool(re.search(r"curse|诅咒", label))
@@ -415,8 +415,12 @@ def event_score(state, option):
             return 4.3
         if not has_curse and re.search(r"rare relic|稀有遗物", label):
             return 4.6
-        if not has_curse and re.search(r"(?:remove 2|移除 2|transform 2|变化 2)", label):
+        if not has_curse and re.search(r"(?:remove (?:two|2)|移除 2|transform (?:two|2)|变化 2)", label):
             return 4.1
+        if not has_curse and re.search(r"choose a rare (?:colorless )?card", label):
+            return 3.6
+        if not has_curse and re.search(r"max hp\s*\+\s*20%", label):
+            return 2.6
     if screen == "EVENT" and command == "choose":
         label = token.partition(":")[2].strip()
         if label in {"离开", "leave"}:

@@ -2,14 +2,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 
-from local_policy import DEFAULT_POLICY_DIR, candidates, choose_action, load_policies
+from local_policy import DEFAULT_POLICY_DIR, candidates, choose_action, event_score, load_policies
 from rl.encoder import encode_decision
+from rl.lightspeed_env import LightspeedIroncladEnv
 from rl.macro_sim import IroncladMacroEnv
 from rl.model import TORCH_AVAILABLE, OutOfCombatNet
 from rl.policy import RLPolicy
 from rl.ppo import bc_update, compute_gae, ppo_update
-from rl.schema import CAND_DIM, DECK_ITEM_DIM, GLOBAL_DIM, VOCAB_SIZE, entity_id
-from rl.train_rl import collect_bc_dataset
+from rl.schema import CAND_DIM, DECK_ITEM_DIM, GLOBAL_DIM, VOCAB_SIZE, canonical_event_token, entity_id
+from rl.train_rl import collect_bc_dataset, evaluate_policy
 
 
 class RouteARLTest(TestCase):
@@ -122,6 +123,91 @@ class RouteARLTest(TestCase):
         choice, source = choose_action(shop_state, {}, rl_policy=rl_policy)
         self.assertEqual(source, "rl")
         self.assertEqual(choice["token"], "choose:耸肩无视")
+
+    def test_rl_policy_never_picks_return_or_cancel_on_map_or_grid(self):
+        class PickLast:
+            def select_action(self, encoded, deterministic=True, device="cpu"):
+                return len(encoded["cand_ent_ids"]) - 1, -0.1, 0.0
+
+        rl_policy = RLPolicy(PickLast())
+        map_state = {
+            "class": "IRONCLAD", "ready_for_command": True, "act": 2, "floor": 31,
+            "ascension_level": 20, "current_hp": 50, "max_hp": 75, "gold": 100,
+            "relics": [], "potions": [], "keys": {},
+            "screen_type": "MAP", "screen_state": {},
+            "actions": [
+                {"action": "choose", "index": 0, "label": "x=1"},
+                {"action": "choose", "index": 1, "label": "x=3"},
+                {"action": "return"},
+            ],
+            "decision": {"area": "route", "context": {
+                "deck": {"cards": [{"id": "Strike_R", "copies": 4}]},
+                "branches": [
+                    {"index": 0, "node": {"symbol": "M"}, "paths": ["MR"]},
+                    {"index": 1, "node": {"symbol": "R"}, "paths": ["RM"]},
+                ],
+            }},
+        }
+        choice, source = choose_action(map_state, {}, rl_policy=rl_policy)
+        self.assertEqual(source, "rl")
+        self.assertEqual(choice["action"], "choose")
+        self.assertEqual(choice["index"], 1)
+
+    def test_cross_language_event_and_neow_encoding_match(self):
+        self.assertEqual(
+            entity_id(canonical_event_token("The Library", "read")),
+            entity_id(canonical_event_token("The Library", "阅读")),
+        )
+        self.assertEqual(
+            entity_id(canonical_event_token("The Library", "sleep")),
+            entity_id(canonical_event_token("The Library", "睡觉")),
+        )
+        self.assertEqual(
+            entity_id(canonical_event_token("Neow Event", "Obtain a random common relic.")),
+            entity_id(canonical_event_token("Neow Event", "获得一件随机普通遗物")),
+        )
+        self.assertEqual(
+            entity_id(canonical_event_token("Neow Event", "Lose all gold. Obtain a random rare relic.")),
+            entity_id(canonical_event_token("Neow Event", "失去所有金币。获得一件随机稀有遗物")),
+        )
+
+        # Verify event_score differentiates sts_lightspeed's exact Neow strings.
+        neow_state = {
+            "class": "IRONCLAD", "screen_type": "EVENT", "current_hp": 68, "max_hp": 75,
+            "relics": [{"id": "Burning Blood"}], "potions": [{"id": "Potion Slot"}, {"id": "Potion Slot"}],
+            "screen_state": {"event_id": "Neow Event", "options": []}, "actions": [],
+        }
+        s_relic = event_score(neow_state, {"action": "choose", "index": 0, "token": "neow event:obtain a random common relic."})
+        s_hp = event_score(neow_state, {"action": "choose", "index": 1, "token": "neow event:max hp +10%."})
+        s_swap = event_score(neow_state, {"action": "choose", "index": 3, "token": "neow event:lose your starter relic. obtain a random boss relic."})
+        self.assertGreater(s_relic, s_hp)
+        self.assertGreater(s_hp, s_swap)
+
+    def test_lightspeed_chest_action_zero_opens_and_one_leaves(self):
+        env = object.__new__(LightspeedIroncladEnv)
+        env.ascension = 20
+        executed = []
+
+        class FakeGC:
+            def rl_execute_action(self, bits):
+                executed.append(bits)
+
+        env.gc = FakeGC()
+        snap = {
+            "screen_state": 6,
+            "relics": [{"id": "Burning Blood"}],
+            "actions": [{"bits": 100, "idx1": 0, "idx2": 0, "rtype": 0},
+                        {"bits": 101, "idx1": 1, "idx2": 0, "rtype": 0}],
+        }
+        self.assertTrue(env._auto_step_trivial(snap))
+        self.assertEqual(executed, [100])
+
+    def test_evaluate_policy_rules_mode_uses_choose_action(self):
+        models = load_policies(DEFAULT_POLICY_DIR, DEFAULT_POLICY_DIR / "heart-expanded.json")
+        res = evaluate_policy(None, "macro", [1, 2], 20, models, use_rl=False)
+        self.assertEqual(res["mode"], "rules")
+        self.assertEqual(res["seeds"], 2)
+        self.assertGreater(res["mean_floor"], 0)
 
     def test_collect_bc_dataset_builds_valid_pairs(self):
         data = collect_bc_dataset("macro", episodes=2, ascension=20, heart_model=DEFAULT_POLICY_DIR / "heart-expanded.json")

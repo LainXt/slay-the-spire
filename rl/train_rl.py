@@ -1,4 +1,8 @@
-"""Train Route A out-of-combat RL policy (BC warm-start + parallel PPO) on macro_sim or sts_lightspeed."""
+"""Train Route A out-of-combat RL policy (BC warm-start + parallel PPO) on macro_sim or sts_lightspeed.
+
+Training rollouts, evaluation, and rules comparisons all go through `local_policy.choose_action`
+so the decision pipeline matches live `agent.py autoplay` identically.
+"""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
@@ -8,14 +12,44 @@ import os
 from pathlib import Path
 from time import perf_counter
 
-from local_policy import DEFAULT_POLICY_DIR, action_key, candidates, choose_action, load_policies
+from local_policy import (
+    DEFAULT_POLICY_DIR, action_key, candidates, choose_action, fallback_action, load_policies,
+)
 from rl.encoder import encode_decision
 from rl.macro_sim import IroncladMacroEnv
 from rl.model import TORCH_AVAILABLE, OutOfCombatNet, require_torch
+from rl.policy import RL_SCREENS, RLPolicy, _is_eligible_option
 from rl.ppo import bc_update, ppo_update
 
 
 _WORKER_STATE = {}
+
+
+class _RecordingRLPolicy(RLPolicy):
+    """Stochastic RLPolicy passed directly into `choose_action` during PPO rollouts."""
+
+    def __init__(self, model, device="cpu"):
+        super().__init__(model, device=device)
+        self.last_record = None
+
+    def choose(self, state, options, heart_model=None, deterministic=False):
+        self.last_record = None
+        if state.get("screen_type") not in RL_SCREENS:
+            return None
+        eligible = [o for o in options if _is_eligible_option(state, o)]
+        if len(eligible) < 2:
+            return None
+        encoded = encode_decision(state, eligible, heart_model=heart_model)
+        idx, log_prob, value = self.model.select_action(encoded, deterministic=False, device=self.device)
+        if 0 <= idx < len(eligible):
+            self.last_record = {
+                "encoded": encoded,
+                "action": idx,
+                "log_prob": log_prob,
+                "value": value,
+            }
+            return eligible[idx]
+        return None
 
 
 def make_env(env_name, seed, ascension=20, mcts_sims=2500):
@@ -54,29 +88,41 @@ def _run_bc_episode(args):
                 break
             selected = choose_action(state, models)
             if selected is None:
-                target_idx = 0
+                fb = fallback_action(state)
+                choice = fb if fb is not None else options[0]
             else:
-                target_key = action_key(selected[0])
-                target_idx = next(
-                    (i for i, opt in enumerate(options) if action_key(opt) == target_key),
-                    0,
-                )
-            if len(options) > 1:
-                encoded = encode_decision(state, options, heart)
-                rows.append((encoded, target_idx))
-            state, _, done, _ = env.step(options[target_idx])
+                choice = selected[0]
+            if state.get("screen_type") in RL_SCREENS:
+                eligible = [o for o in options if _is_eligible_option(state, o)]
+                if len(eligible) >= 2:
+                    target_key = action_key(choice)
+                    target_idx = next(
+                        (i for i, opt in enumerate(eligible) if action_key(opt) == target_key),
+                        None,
+                    )
+                    if target_idx is not None:
+                        encoded = encode_decision(state, eligible, heart)
+                        rows.append((encoded, target_idx))
+            state, _, done, _ = env.step(choice)
     except RuntimeError as error:
         return [], f"seed {seed}: {error}"
     return rows, None
 
 
 def _run_ppo_episode(args):
-    env_name, seed, ascension, mcts_sims, state_dict, deterministic = args
-    model = _WORKER_STATE["model"]
-    if state_dict is not None:
-        model.load_state_dict(state_dict)
-        model.eval()
-    heart = _WORKER_STATE["heart"]
+    env_name, seed, ascension, mcts_sims, state_dict, mode = args
+    # mode: "train" | "eval_rl" | "eval_rules"
+    models = _WORKER_STATE["models"]
+    model = _WORKER_STATE.get("model")
+    if mode != "eval_rules" and model is not None:
+        if state_dict is not None:
+            model.load_state_dict(state_dict)
+            model.eval()
+        dev = next(model.parameters()).device
+        rl_policy = _RecordingRLPolicy(model, device=dev) if mode == "train" else RLPolicy(model, device=dev)
+    else:
+        rl_policy = None
+
     env = make_env(env_name, seed, ascension=ascension, mcts_sims=mcts_sims)
     ep_steps = []
     info = {}
@@ -87,26 +133,22 @@ def _run_ppo_episode(args):
             options = candidates(state)
             if not options:
                 break
-            if len(options) == 1:
-                next_state, reward, done, info = env.step(options[0])
-                if ep_steps:
+            if isinstance(rl_policy, _RecordingRLPolicy):
+                rl_policy.last_record = None
+            selected = choose_action(state, models, rl_policy=rl_policy)
+            if selected is None:
+                fb = fallback_action(state)
+                choice = fb if fb is not None else options[0]
+            else:
+                choice = selected[0]
+            next_state, reward, done, info = env.step(choice)
+            if mode == "train":
+                rec = rl_policy.last_record if isinstance(rl_policy, _RecordingRLPolicy) else None
+                if rec is not None:
+                    ep_steps.append({**rec, "reward": reward, "done": done})
+                elif ep_steps:
                     ep_steps[-1]["reward"] += reward
                     ep_steps[-1]["done"] = done
-                state = next_state
-                continue
-            encoded = encode_decision(state, options, heart)
-            dev = next(model.parameters()).device
-            idx, log_prob, value = model.select_action(encoded, deterministic=deterministic, device=dev)
-            next_state, reward, done, info = env.step(options[idx])
-            if not deterministic:
-                ep_steps.append({
-                    "encoded": encoded,
-                    "action": idx,
-                    "log_prob": log_prob,
-                    "value": value,
-                    "reward": reward,
-                    "done": done,
-                })
             state = next_state
     except RuntimeError as error:
         return [], info.get("floor", state.get("floor", 0)), False, f"seed {seed}: {error}"
@@ -142,15 +184,28 @@ def _cpu_state_dict(model):
     return {k: v.detach().cpu() for k, v in model.state_dict().items()}
 
 
-def evaluate_policy(model, env_name, seeds, ascension, heart_model_dict, mcts_sims=2500, device="cpu", executor=None):
-    model.eval()
+def evaluate_policy(
+    model,
+    env_name,
+    seeds,
+    ascension,
+    models_dict,
+    mcts_sims=2500,
+    device="cpu",
+    executor=None,
+    use_rl=True,
+):
+    """Evaluate through the exact live `choose_action` pipeline (either RL or pure rules)."""
+    mode = "eval_rl" if (use_rl and model is not None) else "eval_rules"
+    if model is not None:
+        model.eval()
     floors = []
     act_clears = [0, 0, 0]
     heart_wins = 0
 
     if executor is not None:
-        sd = _cpu_state_dict(model)
-        tasks = [(env_name, s, ascension, mcts_sims, sd, True) for s in seeds]
+        sd = _cpu_state_dict(model) if mode == "eval_rl" else None
+        tasks = [(env_name, s, ascension, mcts_sims, sd, mode) for s in seeds]
         for _, floor, win, err in executor.map(_run_ppo_episode, tasks):
             if err:
                 print(f"Eval error ({err})", flush=True)
@@ -163,25 +218,13 @@ def evaluate_policy(model, env_name, seeds, ascension, heart_model_dict, mcts_si
                 act_clears[2] += 1
             heart_wins += int(win)
     else:
+        _WORKER_STATE["models"] = models_dict
+        _WORKER_STATE["heart"] = models_dict.get("a20_heart")
+        _WORKER_STATE["model"] = model
         for seed in seeds:
-            env = make_env(env_name, seed, ascension=ascension, mcts_sims=mcts_sims)
-            state = {}
-            info = {}
-            try:
-                state, done = env.reset()
-                while not done:
-                    options = candidates(state)
-                    if not options:
-                        break
-                    if len(options) == 1:
-                        chosen_idx = 0
-                    else:
-                        encoded = encode_decision(state, options, heart_model_dict)
-                        chosen_idx, _, _ = model.select_action(encoded, deterministic=True, device=device)
-                    state, _, done, info = env.step(options[chosen_idx])
-            except RuntimeError as error:
-                print(f"Eval seed {seed} error: {error}", flush=True)
-            floor = info.get("floor", state.get("floor", 0))
+            _, floor, win, err = _run_ppo_episode((env_name, seed, ascension, mcts_sims, None, mode))
+            if err:
+                print(f"Eval error ({err})", flush=True)
             floors.append(floor)
             if floor > 17:
                 act_clears[0] += 1
@@ -189,10 +232,11 @@ def evaluate_policy(model, env_name, seeds, ascension, heart_model_dict, mcts_si
                 act_clears[1] += 1
             if floor > 51:
                 act_clears[2] += 1
-            heart_wins += int(bool(info.get("heart_victory")))
+            heart_wins += int(win)
 
     n = max(1, len(seeds))
     return {
+        "mode": "rl" if mode == "eval_rl" else "rules",
         "seeds": len(seeds),
         "mean_floor": round(sum(floors) / n, 2),
         "act1_rate": round(act_clears[0] / n, 4),
@@ -222,10 +266,11 @@ def main():
     parser.add_argument("--episodes-per-update", type=int, default=32)
     parser.add_argument("--eval-seeds", type=int, default=20)
     parser.add_argument("--eval-every", type=int, default=5)
+    parser.add_argument("--compare-only", action="store_true", help="Only compare rules baseline vs --resume checkpoint on eval seeds.")
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--heart", type=Path, default=DEFAULT_POLICY_DIR / "heart-expanded.json")
-    parser.add_argument("--resume", type=Path, help="Optional checkpoint to resume from.")
+    parser.add_argument("--resume", type=Path, help="Optional checkpoint to resume from or compare.")
     parser.add_argument("--out", type=Path, default=DEFAULT_POLICY_DIR / "rl_ironclad_a20.pt")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     args = parser.parse_args()
@@ -238,11 +283,10 @@ def main():
     eval_sims = args.eval_mcts_sims or args.mcts_sims
     heart_path = args.heart if args.heart.exists() else None
     models = load_policies(DEFAULT_POLICY_DIR, heart_path)
-    heart_dict = models.get("a20_heart")
 
     if args.resume and args.resume.exists():
         model, meta = OutOfCombatNet.load_checkpoint(args.resume, device=device)
-        print(f"Resumed from {args.resume} (meta={meta})", flush=True)
+        print(f"Loaded checkpoint {args.resume} (meta={meta})", flush=True)
     else:
         model = OutOfCombatNet(d_model=args.d_model).to(device)
 
@@ -268,15 +312,27 @@ def main():
         )
 
     try:
+        # Always establish the apples-to-apples rules baseline through the exact same choose_action entry point.
+        t0 = perf_counter()
+        rules_ev = evaluate_policy(None, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=False)
+        print(f"RULES BASELINE ({perf_counter() - t0:.1f}s): {json.dumps(rules_ev)}", flush=True)
+        if args.compare_only:
+            t0 = perf_counter()
+            rl_ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
+            print(f"RL MODEL       ({perf_counter() - t0:.1f}s): {json.dumps(rl_ev)}", flush=True)
+            return
+
+        _append_log(log_path, {"stage": "rules_baseline", "eval": rules_ev})
+
         if args.bc_episodes > 0:
             t0 = perf_counter()
             bc_data = collect_bc_dataset(args.env, args.bc_episodes, args.ascension, heart_path, args.mcts_sims, executor=executor)
             bc_stats = bc_update(model, optimizer, bc_data, epochs=args.bc_epochs, device=device)
-            ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, heart_dict, eval_sims, device, executor=executor)
+            ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
             dt = round(perf_counter() - t0, 1)
             print(f"BC warm-start ({len(bc_data)} decisions, {dt}s): {bc_stats} | eval={ev}", flush=True)
             _append_log(log_path, {"stage": "bc", "decisions": len(bc_data), "seconds": dt, "bc": bc_stats, "eval": ev})
-            model.save_checkpoint(args.out, meta={"stage": "bc", "env": args.env, "eval": ev})
+            model.save_checkpoint(args.out, meta={"stage": "bc", "env": args.env, "eval": ev, "rules_baseline": rules_ev})
             best_score = ev["heart_win_rate"] * 100.0 + ev["mean_floor"]
         else:
             best_score = -1.0
@@ -293,7 +349,7 @@ def main():
             model.eval()
             if executor is not None:
                 sd = _cpu_state_dict(model)
-                tasks = [(args.env, s, args.ascension, args.mcts_sims, sd, False) for s in seeds]
+                tasks = [(args.env, s, args.ascension, args.mcts_sims, sd, "train") for s in seeds]
                 for ep_steps, floor, win, err in executor.map(_run_ppo_episode, tasks):
                     if err:
                         print(f"Skipping train {err}", flush=True)
@@ -302,10 +358,11 @@ def main():
                     ep_floors.append(floor)
                     ep_wins += int(win)
             else:
+                _WORKER_STATE["models"] = models
+                _WORKER_STATE["heart"] = models.get("a20_heart")
                 _WORKER_STATE["model"] = model
-                _WORKER_STATE["heart"] = heart_dict
                 for s in seeds:
-                    ep_steps, floor, win, err = _run_ppo_episode((args.env, s, args.ascension, args.mcts_sims, None, False))
+                    ep_steps, floor, win, err = _run_ppo_episode((args.env, s, args.ascension, args.mcts_sims, None, "train"))
                     if err:
                         print(f"Skipping train {err}", flush=True)
                         continue
@@ -326,14 +383,14 @@ def main():
                                    "train_floor": mean_fl, "wins": ep_wins, "stats": stats, "seconds": elapsed})
 
             if update % args.eval_every == 0 or update == args.ppo_updates:
-                ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, heart_dict, eval_sims, device, executor=executor)
+                ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
                 score = ev["heart_win_rate"] * 100.0 + ev["mean_floor"]
-                print(f"  EVAL ({args.eval_seeds} seeds): {json.dumps(ev)}", flush=True)
+                print(f"  EVAL ({args.eval_seeds} seeds): {json.dumps(ev)} (vs rules floor={rules_ev['mean_floor']})", flush=True)
                 _append_log(log_path, {"stage": "eval", "update": update, "eval": ev})
                 model.save_checkpoint(latest_path, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev})
                 if score >= best_score:
                     best_score = score
-                    model.save_checkpoint(args.out, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev})
+                    model.save_checkpoint(args.out, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev, "rules_baseline": rules_ev})
                     print(f"  Saved best checkpoint -> {args.out}", flush=True)
     finally:
         if executor is not None:

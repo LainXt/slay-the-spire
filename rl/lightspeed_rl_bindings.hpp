@@ -10,6 +10,7 @@
 #include "constants/Potions.h"
 #include "constants/Relics.h"
 #include "game/GameContext.h"
+#include "game/Neow.h"
 #include "sim/search/GameAction.h"
 #include "sim/search/ScumSearchAgent2.h"
 
@@ -229,6 +230,21 @@ inline py::dict rl_snapshot(const sts::GameContext &gc) {
         csel["cards"] = cards;
     }
     snap["card_select"] = csel;
+
+    // Neow opening options (exact bonus + drawback strings)
+    py::list neow_opts;
+    if (gc.screenState == sts::ScreenState::EVENT_SCREEN && gc.curEvent == sts::Event::NEOW) {
+        for (int i = 0; i < 4; ++i) {
+            const auto &opt = gc.info.neowRewards[i];
+            py::dict nd;
+            nd["bonus"] = sts::Neow::bonusStrings[static_cast<int>(opt.r)];
+            nd["drawback"] = sts::Neow::drawbackStrings[static_cast<int>(opt.d)];
+            nd["bonus_id"] = static_cast<int>(opt.r);
+            nd["drawback_id"] = static_cast<int>(opt.d);
+            neow_opts.append(nd);
+        }
+    }
+    snap["neow_options"] = neow_opts;
 
     // All legal out-of-combat GameActions
     py::list actions;
