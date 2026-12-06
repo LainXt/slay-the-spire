@@ -1,0 +1,10 @@
+{
+  "modid": "sts1-agent-engine-companion",
+  "name": "STS1 Agent Engine Companion",
+  "author_list": ["STS1 Agent contributors"],
+  "description": "Local combat handoff for STS1 Agent, using STS1 Engine Solver.",
+  "version": "0.1.8",
+  "sts_version": "12-18-2022",
+  "mts_version": "3.30.0",
+  "dependencies": ["basemod", "sts1-engine-solver"]
+}

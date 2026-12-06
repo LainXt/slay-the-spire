@@ -1,0 +1,120 @@
+{
+  "source_commit": "097aaf3564c2247835162d267cbc7c55d2c9039e",
+  "scope": "Longest consecutive A20 Heart wins within each published sample, ordered by run filename timestamp. Save/load status unknown. Subset of the training corpus, not an independent benchmark.",
+  "samples": {
+    "200-rotating-sample": {
+      "archive_runs": 200,
+      "consecutive_wins": 8,
+      "runs": [
+        {
+          "character": "WATCHER",
+          "seed_played": "-8238239669110379347",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/WATCHER/1670206093.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-6294385476752751209",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/IRONCLAD/1670211901.run"
+        },
+        {
+          "character": "THE_SILENT",
+          "seed_played": "-3901131750243693587",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/THE_SILENT/1670284224.run"
+        },
+        {
+          "character": "DEFECT",
+          "seed_played": "-3735543588085614138",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/DEFECT/1670373864.run"
+        },
+        {
+          "character": "WATCHER",
+          "seed_played": "-6130344242660040379",
+          "split": "held_out",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/WATCHER/1670377629.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-157248390264968461",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/IRONCLAD/1670449264.run"
+        },
+        {
+          "character": "THE_SILENT",
+          "seed_played": "-2935498404922530446",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/THE_SILENT/1670539239.run"
+        },
+        {
+          "character": "DEFECT",
+          "seed_played": "4527433747708000238",
+          "split": "held_out",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/200-rotating-sample/DEFECT/1670544450.run"
+        }
+      ]
+    },
+    "panacea-ironclad-sample": {
+      "archive_runs": 51,
+      "consecutive_wins": 9,
+      "runs": [
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-6575245017327664447",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1667778896.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "5471930188630938342",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1667948410.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "4099545189030320366",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1667953231.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-506856365436720294",
+          "split": "held_out",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1667959462.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "1554542358129694297",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1667968163.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-6855352819888947619",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1668057358.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-1718734411374178657",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1668067187.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-2825274286818362572",
+          "split": "held_out",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1668192418.run"
+        },
+        {
+          "character": "IRONCLAD",
+          "seed_played": "-540594744487192526",
+          "split": "train",
+          "record": "https://github.com/MaT1g3R/Slay-the-Spire-data/blob/097aaf3564c2247835162d267cbc7c55d2c9039e/runs/panacea-ironclad-sample/1668207848.run"
+        }
+      ]
+    }
+  }
+}

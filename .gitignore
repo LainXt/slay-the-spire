@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.py[cod]
+training-data/
+build/
+external/
+sendToDevs/
+policies/*.latest.pt
