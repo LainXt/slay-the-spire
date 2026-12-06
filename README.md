@@ -1,5 +1,36 @@
 # 杀戮尖塔 1 · AI Agent
 
+## 默认玩法 · 预训练铁甲战士打 A20
+
+双击项目里的 `Apotheosis.cmd`，模型会自己启动游戏，从涅奥开始打一局随机种子的 A20 铁甲战士，目标是集齐三把钥匙并击败腐化之心。战斗出牌、用药、路线、事件和商店都由 Apotheosis 的整局策略控制。默认使用发布的 `pi3c10` 权重直接推理，Boss 战也采用这个策略。要接手，在游戏窗口按 **P**，再按一次交还给模型。
+
+```powershell
+.\Apotheosis.cmd                           # 模型从开局开始打
+.\Apotheosis.cmd --advise                  # 自己打，模型在游戏里提示
+.\Apotheosis.cmd --seed 4HIXW67JZKXZ2 --act1   # 固定种子，只打第一幕
+```
+
+Python 入口为 `python agent.py` 或 `python agent.py play [参数]`。启动器使用 Apotheosis 自己的虚拟环境与游戏存档，每局的操作、同步日志和结果保存在安装目录的 `runs/bridge/` 下。查看全部启动选项可运行 `.\Apotheosis.cmd --help`。
+
+### 在另一台 Windows 电脑安装
+
+本机已装在 `%LOCALAPPDATA%\Apotheosis`。迁移时先安装游戏、Git 和 uv，在 Steam 订阅 ModTheSpire、BaseMod 和原版 CommunicationMod，然后执行以下命令。这里固定到本项目实机验证过的上游版本。
+
+```powershell
+git clone https://github.com/StS-Apotheosis/Apotheosis.git "$env:LOCALAPPDATA\Apotheosis"
+Push-Location "$env:LOCALAPPDATA\Apotheosis"
+git checkout --detach d27aa91a56315a850d64124b692101e34fc1abd2
+uv sync --locked
+uv run python setup_game.py
+Pop-Location
+```
+
+自定义安装目录时，把环境变量 `APOTHEOSIS_HOME` 设为包含 `game.json` 和 `.venv` 的目录。游戏或工坊目录未被自动识别时，给 `setup_game.py` 传 `--game` 和 `--mods`。模型来源及安装细节见 [Apotheosis 上游项目](https://github.com/StS-Apotheosis/Apotheosis)。
+
+## 实验工具 · 自研策略、求解器与 MCP
+
+以下章节用于开发和对照旧策略。其命令 `agent.py autoplay` 专门接管已经打开的实验对局，`evaluate.py` 评测的是这套策略。
+
 在游戏中手动开始或继续一局后，MCP 客户端通过 `solve_combat` 把整场战斗交给计算器，可以随时读取手牌、能量和敌人意图。到奖励、地图、事件或商店时，桥接会提供当前画面支持的局外操作。
 
 本项目复用一代的 [CommunicationMod](https://github.com/ForgottenArbiter/CommunicationMod) 作为游戏侧接口。外部 AI 接管的用法参考了 [STS2-Agent](https://github.com/CharTyr/STS2-Agent)。本地自动接管从磁盘加载局外策略，无需 MCP 客户端、联网或 API Key。
@@ -10,7 +41,7 @@
                                                agent.py ← MCP stdio → AI 客户端
 ```
 
-## Windows 安装
+## 实验桥接的 Windows 安装
 
 1. 在 Steam 创意工坊订阅 [ModTheSpire](https://steamcommunity.com/sharedfiles/filedetails/?id=1605060445)、[BaseMod](https://steamcommunity.com/sharedfiles/filedetails/?id=1605833019)，再选用 [Communication Mod CJK](https://steamcommunity.com/sharedfiles/filedetails/?id=3748153752) 或 [原版 Communication Mod](https://steamcommunity.com/sharedfiles/filedetails/?id=2131373661)。中文游戏建议使用 CJK 版。在启动器中只勾选其中一个通信 Mod。
 2. 安装 Python 3.11 或更新版本以及 [uv](https://docs.astral.sh/uv/)，在本目录打开 PowerShell 并执行下面的命令。使用原版 Communication Mod 时去掉 `--cjk`。安装脚本会在同目录备份已有的 `config.properties`，终端会打印备份路径。

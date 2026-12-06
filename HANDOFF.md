@@ -1,8 +1,14 @@
 # 《杀戮尖塔 1》本地自动接管 Mod 交接
 
-更新于 2026 年 12 月 5 日。项目根目录为 `C:\Users\iLna\OneDrive\文档\ChatGPT\slay the sprie`。请从这个目录接手。Git 当前位于 `master`，尚无提交，项目源码和权重都在工作区的未跟踪文件里。迁移时应带上实际文件，尤其是 `policies/`、`expert_data/` 和 `engine_companion/`。`build/`、`.venv/` 和 `training-data/` 被 Git 忽略。
+更新于 2026 年 12 月 6 日。项目根目录为 `C:\Users\iLna\OneDrive\文档\ChatGPT\slay the sprie`。Apotheosis 和它的对局日志单独存放在 `%LOCALAPPDATA%\Apotheosis`。自研实验的策略与代码位于项目内的 `policies/`、`expert_data/` 和 `engine_companion/`。
 
-## 当前目标和进度
+## 当前主线（2026 年 12 月 6 日）
+
+项目默认使用 Apotheosis 的预训练铁甲战士策略 pi3c10，在独立的实机游戏实例里从涅奥打到终局，目标是 A20 碎心。项目根目录的 `Apotheosis.cmd` 和 `python agent.py play` 共用启动逻辑，直接运行 `python agent.py` 也会开始一局。默认关闭搜索，游戏窗口按 P 切换人机。安装位置、固定版本和短局验收命令见 README。
+
+自研路线保留为独立实验。下文的 `autoplay`、MCP、训练和评测记录均指该路线。
+
+## 自研路线的历史目标和进度
 
 用户目标已明确为 A20 碎心，目标职业待指定。单人模式本地自动接管不需要 API Key 或逐步调用模型。战斗用游戏内的原生求解器，局外用 Python 策略。MCP 还可以读状态或显式提交单步动作。
 

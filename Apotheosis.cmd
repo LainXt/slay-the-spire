@@ -1,18 +1,10 @@
 @echo off
 setlocal
-set "agent_dir=%LOCALAPPDATA%\Apotheosis"
-if not exist "%agent_dir%\.venv\Scripts\python.exe" (
-    echo Apotheosis is missing from "%agent_dir%".
+if not defined APOTHEOSIS_HOME set "APOTHEOSIS_HOME=%LOCALAPPDATA%\Apotheosis"
+set "play_python=%APOTHEOSIS_HOME%\.venv\Scripts\python.exe"
+if not exist "%play_python%" (
+    echo Apotheosis Python missing: "%play_python%". See README.md for setup.
     exit /b 1
 )
-pushd "%agent_dir%" || exit /b 1
-set "OPENBLAS_NUM_THREADS=1"
-set "OMP_NUM_THREADS=1"
-if "%~1"=="" (
-    ".venv\Scripts\python.exe" -X utf8 -m sts_bridge.play --advise
-) else (
-    ".venv\Scripts\python.exe" -X utf8 -m sts_bridge.play %*
-)
-set "play_exit=%errorlevel%"
-popd
-exit /b %play_exit%
+"%play_python%" -X utf8 "%~dp0agent.py" play %*
+exit /b %errorlevel%

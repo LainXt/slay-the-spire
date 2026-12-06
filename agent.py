@@ -1,8 +1,11 @@
-"""Inspect or control the local STS1 bridge, or expose it over MCP stdio."""
+"""Play a new A20 Ironclad run with Apotheosis, or control the experimental local bridge."""
 
 import argparse
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from time import monotonic, sleep
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -448,11 +451,33 @@ def make_mcp(client):
     return server
 
 
+def play_apotheosis(options):
+    install = os.environ.get("APOTHEOSIS_HOME")
+    if not install:
+        install = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Apotheosis"
+    root = Path(install).expanduser().resolve()
+    python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if not python.is_file():
+        raise SystemExit(f"Apotheosis Python missing: {python}\nSee README.md for setup or set APOTHEOSIS_HOME.")
+    env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+    # Both processes receive Ctrl+C. Let the bridge shut down its game and write the run log.
+    with subprocess.Popen([str(python), "-X", "utf8", "-m", "sts_bridge.play", *options],
+                          cwd=root, env=env) as bridge:
+        try:
+            return bridge.wait()
+        except KeyboardInterrupt:
+            bridge.wait()
+            return 130
+
+
 def main():
+    if len(sys.argv) == 1 or sys.argv[1] == "play":
+        sys.exit(play_apotheosis(sys.argv[2:]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--record", type=Path, help="Record successful explicit act calls as demonstrations.")
     commands = parser.add_subparsers(dest="command", required=True)
+    play = commands.add_parser("play", help="Start Apotheosis (default). Use play --help for game options.")
     commands.add_parser("health", help="Check that the local game bridge is running.")
     state = commands.add_parser("state", help="Read and print game state.")
     state.add_argument("--full", action="store_true")
@@ -462,7 +487,7 @@ def main():
     action.add_argument("--index", type=int)
     action.add_argument("--target", type=int)
     commands.add_parser("mcp", help="Run the MCP server over stdin/stdout.")
-    auto = commands.add_parser("autoplay", help="Play the current run using local policies, without an MCP client.")
+    auto = commands.add_parser("autoplay", help="Experimental local policies and combat solver for the current run.")
     auto.add_argument("--policy-dir", type=Path, default=DEFAULT_POLICY_DIR)
     auto.add_argument("--heart", type=Path, help="Override only the A20 card and campfire model for a comparison run.")
     auto.add_argument("--rl-model", type=Path, help="Optional Route A PyTorch checkpoint for out-of-combat decisions.")
@@ -475,6 +500,9 @@ def main():
     auto.add_argument("--max-actions", type=int, default=1000, help="Maximum commands from this client; a delegated fight counts as one.")
     auto.add_argument("--stop-on-reward", action="store_true")
     args = parser.parse_args()
+
+    if args.command == "play":
+        play.error("Use agent.py play [game options]. The local bridge flags belong to the other commands.")
 
     if args.record and args.command not in {"act", "mcp", "autoplay"}:
         parser.error("--record supports act, mcp and autoplay.")
