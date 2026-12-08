@@ -11,6 +11,7 @@ import agent
 from heart_policy import boss_relic_prior, choice_features
 from local_policy import choose_action
 from run_strategy import boss_relic_score, card_value, grid_score
+import sync_heart_data
 from train_heart import export_filtered_runs, filter_reason, train
 from train_policy import history_records
 
@@ -276,6 +277,77 @@ class MultiCharacterDataPipelineTest(unittest.TestCase):
         self.assertEqual(code, 0)
         fake_client.start.assert_called_once_with("DEFECT", ascension=20, seed="TEST123")
         auto.assert_called_once()
+
+    def test_sync_heart_data_combines_megacrit_and_priority_and_updates_model(self):
+        chars = ("IRONCLAD", "THE_SILENT", "DEFECT", "WATCHER")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            megacrit_dir = root / "sources" / "megacrit"
+            priority_dir = root / "sources" / "priority"
+            megacrit_dir.mkdir(parents=True)
+            priority_dir.mkdir(parents=True)
+
+            dump_runs = [
+                {"event": _make_run(f"MC-{i}", chars[i % 4], boss_picked="Runic Pyramid")}
+                for i in range(12)
+            ]
+            # Include one invalid run that strict_quality should filter out.
+            dump_runs.append({"event": _make_run("MC-BAD", "DEFECT", playtime=30)})
+            with gzip.open(megacrit_dir / "2020-09.json.gz", "wt", encoding="utf-8") as handle:
+                json.dump(dump_runs, handle)
+
+            pro_lines = [
+                json.dumps(_make_run(f"PRO-{i}", chars[i % 4], boss_picked="Coffee Dripper"))
+                for i in range(8)
+            ]
+            (priority_dir / "streamer.jsonl").write_text("\n".join(pro_lines) + "\n", encoding="utf-8")
+
+            clean_out = root / "a20h-clean.jsonl.gz"
+            model_out = root / "heart-expanded.json"
+            # Seed an initial reference model to verify before-vs-after reference scoring.
+            prev_model = train([_make_run(f"REF-{i}", chars[i % 4]) for i in range(8)])
+            model_out.write_text(json.dumps(prev_model), encoding="utf-8")
+
+            report = sync_heart_data.run_sync(
+                sources_dir=root / "sources",
+                fetch_public=False,
+                strict_quality=True,
+                clean_out=clean_out,
+                model_out=model_out,
+            )
+            self.assertEqual(report["episodes"], 20)
+            self.assertEqual(report["export"]["kept"], 20)
+            self.assertEqual(report["export"]["rejected"]["playtime_too_short"], 1)
+            self.assertEqual(len(report["base_sources"]), 1)
+            self.assertEqual(len(report["priority_sources"]), 1)
+            self.assertIn("boss_relics", report["evaluation"])
+            self.assertIn("reference_correct", report["evaluation"]["cards"])
+            self.assertTrue(clean_out.is_file())
+            saved = json.loads(model_out.read_text(encoding="utf-8"))
+            self.assertIn("boss_relics", saved)
+
+    def test_sync_heart_data_download_archive_caches_and_reuses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "archive.zip"
+
+            class _FakeResponse:
+                def __init__(self, data):
+                    self._buf = io.BytesIO(data)
+                def read(self, n=-1):
+                    return self._buf.read(n)
+                def __enter__(self):
+                    return self
+                def __exit__(self, *exc):
+                    return False
+
+            with patch.object(sync_heart_data, "urlopen", return_value=_FakeResponse(b"PK\x05\x06" + b"\x00" * 18)) as mocked:
+                path1, fetched1 = sync_heart_data.download_archive("https://example.invalid/data.zip", dest)
+                path2, fetched2 = sync_heart_data.download_archive("https://example.invalid/data.zip", dest)
+            self.assertEqual(path1, dest)
+            self.assertEqual(path2, dest)
+            self.assertTrue(fetched1)
+            self.assertFalse(fetched2)
+            mocked.assert_called_once()
 
 
 if __name__ == "__main__":

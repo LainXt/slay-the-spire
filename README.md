@@ -145,7 +145,17 @@ $history = Join-Path $env:TEMP 'Slay-the-Spire-data\runs'
 .\.venv\Scripts\python.exe train_heart.py --history $history
 ```
 
-如需接入更大规模的 `.run` / `.json.gz` / `.jsonl.gz` / `.tar.gz`（含 Mega Crit 官方遥测包 `{"event": ...}` 格式），可先流式清洗导出精简的去重 A20 碎心库，再配合顶尖主播 v2.2 NoSL 样本加权训练（同时拟合战后抓牌、篝火与 Boss 遗物三项决策）：
+如需接入更大规模的 `.run` / `.json.gz` / `.jsonl.gz` / `.tar.gz`（含 Mega Crit 官方遥测包 `{"event": ...}` 格式），可以直接用一键同步与重训脚本 `sync_heart_data.py`（自动拉取公开 `Slay-the-Spire-data`、合并放入 `training-data/sources/megacrit/` 或 `training-data/sources/priority/` 的数据，并同时拟合 `cards`、`camp` 与 `boss_relics`）：
+
+```powershell
+# 一键拉取公开 A20H 数据并重训 policies/heart-expanded.json（补齐 Boss 遗物权重）
+.\.venv\Scripts\python.exe sync_heart_data.py
+
+# 放入 Mega Crit 2020-07..11 切片后，严格清洗 + 主播 NoSL 3 倍加权训练
+.\.venv\Scripts\python.exe sync_heart_data.py --dump D:\sts-dumps\2020 --strict-quality --min-timestamp 1593561600 --include-steam
+```
+
+也可以直接调用底层 `train_heart.py` 手动控制清洗导出与训练：
 
 ```powershell
 # 1. 从大型原始归档中严格清洗出高质量 A20 碎心局（2020-07 起，去重、剔除指定种子与异常短局）
