@@ -31,7 +31,7 @@ def choice_features(task, token, character, floor, hp_ratio=1, deck_context=None
     if task == "camp":
         hp_band = min(4, int(hp_ratio * 5))
         features = {
-            token: 1, f"{token}/{stage}": 1, f"{token}/hp": hp_ratio,
+            token: 1, f"{token}/{character}": 1, f"{token}/{stage}": 1, f"{token}/hp": hp_ratio,
             f"{token}/hp{hp_band}": 1, f"{token}/last": int(floor in {15, 32, 49}),
             f"{token}/act3": int(35 <= floor <= 49), f"{token}/floor": floor / 56,
         }

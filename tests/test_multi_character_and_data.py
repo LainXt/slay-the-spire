@@ -8,11 +8,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import agent
+import analyze_runs
 from heart_policy import boss_relic_prior, choice_features
-from local_policy import choose_action
-from run_strategy import boss_relic_score, card_value, grid_score
+from local_policy import DEFAULT_POLICY_DIR, choose_action, event_score, load_policies
+from run_strategy import boss_relic_score, card_value, grid_score, shop_score
 import sync_heart_data
-from train_heart import export_filtered_runs, filter_reason, train
+from train_heart import export_filtered_runs, filter_reason, reconstruct_state_at_floor, train
 from train_policy import history_records
 
 
@@ -325,6 +326,147 @@ class MultiCharacterDataPipelineTest(unittest.TestCase):
             self.assertTrue(clean_out.is_file())
             saved = json.loads(model_out.read_text(encoding="utf-8"))
             self.assertIn("boss_relics", saved)
+            self.assertIn("by_character", saved["evaluation"]["cards"])
+            # Critical regression check: load_policies must accept v2 heart models written by train_heart/sync_heart_data.
+            loaded = load_policies(DEFAULT_POLICY_DIR, model_out)
+            self.assertEqual(loaded["a20_heart"]["version"], 2)
+            self.assertIn("boss_relics", loaded["a20_heart"])
+
+    def test_load_policies_rejects_invalid_version_or_bad_boss_relics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_v = Path(tmp) / "bad_version.json"
+            bad_v.write_text(json.dumps({"version": 99, "cards": {}, "camp": {}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_policies(DEFAULT_POLICY_DIR, bad_v)
+
+            bad_br = Path(tmp) / "bad_br.json"
+            bad_br.write_text(json.dumps({"version": 2, "cards": {}, "camp": {}, "boss_relics": []}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_policies(DEFAULT_POLICY_DIR, bad_br)
+
+    def test_reconstruct_state_tracks_shop_purchases_and_event_transforms(self):
+        run = _make_run("SHOP-1", "DEFECT")
+        run["relics"] = ["Cracked Core", "Orange Pellets"]
+        run["items_purchased"] = ["Orange Pellets", "Core Surge", "Fire Potion"]
+        run["item_purchase_floors"] = [4, 4, 4]
+        run["event_choices"] = [
+            {"floor": 5, "cards_transformed": ["Strike_B"], "cards_obtained": ["Biased Cognition"]},
+        ]
+        ctx = reconstruct_state_at_floor(run, 10)
+        self.assertIn("Orange Pellets", ctx["relics"])
+        self.assertEqual(ctx["deck"]["Core Surge"], 1)
+        self.assertEqual(ctx["deck"]["Biased Cognition"], 1)
+        self.assertEqual(ctx["deck"]["Strike_B"], 3)
+        self.assertNotIn("Fire Potion", ctx["deck"])
+
+    def test_camp_features_and_watcher_shop_event_heuristics(self):
+        camp_feats = choice_features("camp", "rest", "THE_SILENT", 10, 0.5)
+        self.assertEqual(camp_feats["rest/THE_SILENT"], 1)
+
+        # Watcher with MentalFortress prefers removing Defend_P over Strike_P and values shop purge highly.
+        watcher_purge = _state(
+            "WATCHER",
+            ["Strike_P", "Defend_P", "Eruption", "Vigilance", "MentalFortress"],
+            screen_type="GRID",
+            screen_state={
+                "for_purge": True,
+                "cards": [
+                    {"id": "Strike_P", "rarity": "BASIC", "upgrades": 0},
+                    {"id": "Defend_P", "rarity": "BASIC", "upgrades": 0},
+                ],
+            },
+        )
+        self.assertGreater(
+            grid_score(watcher_purge, {"action": "choose", "index": 1}),
+            grid_score(watcher_purge, {"action": "choose", "index": 0}),
+        )
+        watcher_shop = _state(
+            "WATCHER",
+            ["Strike_P", "Defend_P", "Eruption", "Vigilance"],
+            screen_type="SHOP_SCREEN",
+            screen_state={"purge_available": True, "purge_cost": 75, "cards": [], "relics": [], "potions": []},
+        )
+        self.assertGreater(shop_score(watcher_shop, {"action": "choose", "token": "choose:purge"}), 1.5)
+
+        # Events: Council of Ghosts + Well Laid Plans, Vampires + Blood Vial, Colosseum victory vs cowardice.
+        silent_ghosts = _state(
+            "THE_SILENT",
+            ["Well Laid Plans", "Acrobatics"],
+            screen_type="EVENT",
+            screen_state={"event_id": "Ghosts", "options": []},
+        )
+        silent_ghosts["actions"] = [
+            {"action": "choose", "index": 0, "label": "Accept"},
+            {"action": "choose", "index": 1, "label": "Refuse"},
+        ]
+        self.assertGreater(
+            event_score(silent_ghosts, {"action": "choose", "index": 0, "token": "ghosts:accept"}),
+            event_score(silent_ghosts, {"action": "choose", "index": 1, "token": "ghosts:refuse"}) + 2.0,
+        )
+
+        vamp = _state(
+            "IRONCLAD",
+            ["Strike_R", "Strike_R", "Strike_R", "Strike_R"],
+            relics=("Blood Vial",),
+            screen_type="EVENT",
+            screen_state={"event_id": "Vampires", "options": []},
+        )
+        vamp["actions"] = [
+            {"action": "choose", "index": 0, "label": "Offer Blood Vial"},
+            {"action": "choose", "index": 1, "label": "Refuse"},
+        ]
+        self.assertGreater(
+            event_score(vamp, {"action": "choose", "index": 0, "token": "vampires:offer blood vial"}),
+            event_score(vamp, {"action": "choose", "index": 1, "token": "vampires:refuse"}),
+        )
+
+    def test_analyze_runs_aggregates_runs_traces_and_apotheosis(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1) Steam-style .run files
+            runs_dir = root / "runs"
+            runs_dir.mkdir()
+            win_run = _make_run("S1", "THE_SILENT")
+            win_run["floor_reached"] = 56
+            loss_run = _make_run("S2", "DEFECT", victory=False, heart=False)
+            loss_run["floor_reached"] = 25
+            loss_run["killed_by"] = "Book of Stabbing"
+            (runs_dir / "1.run").write_text(json.dumps(win_run), encoding="utf-8")
+            (runs_dir / "2.run").write_text(json.dumps(loss_run), encoding="utf-8")
+
+            # 2) Autoplay JSONL trace
+            trace = root / "trace.jsonl"
+            trace.write_text(
+                "\n".join([
+                    json.dumps({"kind": "fight", "episode": "W1:WATCHER", "state": {"class": "WATCHER", "ascension_level": 20, "seed": "W1", "floor": 16, "combat": {"monsters": [{"id": "Hexaghost"}]}}}),
+                    json.dumps({"kind": "stop", "episode": "W1:WATCHER", "state": {"class": "WATCHER", "ascension_level": 20, "seed": "W1", "floor": 16}, "result": {"floor": 16, "victory": False}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            # 3) Apotheosis bridge JSON
+            apoth_dir = root / "apoth"
+            apoth_dir.mkdir()
+            (apoth_dir / "run1.json").write_text(
+                json.dumps({"character": "IRONCLAD", "ascension": 20, "seed": "A1", "floor": 56, "victory": True, "heart_victory": True}),
+                encoding="utf-8",
+            )
+
+            records = (
+                analyze_runs.load_run_history_records(runs_dir)
+                + analyze_runs.load_trace_records(trace)
+                + analyze_runs.load_apotheosis_records(apoth_dir)
+            )
+            summary = analyze_runs.summarize_records(records, ascension=20)
+            self.assertEqual(summary["overall"]["runs"], 4)
+            self.assertEqual(summary["overall"]["wins"], 2)
+            self.assertEqual(summary["overall"]["heart_wins"], 2)
+            self.assertEqual(set(summary["by_character"]), {"IRONCLAD", "THE_SILENT", "DEFECT", "WATCHER"})
+            killers = {k["enemy"] for k in summary["overall"]["top_killers"]}
+            self.assertEqual(killers, {"Book of Stabbing", "Hexaghost"})
+            report_text = analyze_runs.format_report(summary)
+            self.assertIn("Per-character breakdown:", report_text)
+            self.assertIn("THE_SILENT", report_text)
 
     def test_sync_heart_data_download_archive_caches_and_reuses(self):
         with tempfile.TemporaryDirectory() as tmp:

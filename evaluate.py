@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from time import monotonic, sleep
 
-from agent import Client, ClientError, autoplay
+from agent import Client, ClientError, autoplay, normalize_character
 from engine_combat import DEFAULT_ENGINE_PORT, EngineCombat, EngineError
 from expert_policy import load_expert
 from game_bridge import DEFAULT_PORT, SEED_RE, VALID_CHARACTERS
@@ -221,7 +221,7 @@ def main():
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--seeds", nargs="+", help="One or more uppercase seed codes.")
     group.add_argument("--seed-file", type=Path, help="File with one seed per line (# comments and blanks ignored).")
-    parser.add_argument("--character", choices=sorted(VALID_CHARACTERS), default="IRONCLAD")
+    parser.add_argument("--character", default="IRONCLAD", help="Character name or alias (ironclad, silent, defect, watcher).")
     parser.add_argument("--ascension", type=int, default=20)
     parser.add_argument(
         "--out",
@@ -232,7 +232,9 @@ def main():
     parser.add_argument("--engine-port", type=int, default=DEFAULT_ENGINE_PORT)
     parser.add_argument("--combat-timeout", type=float, default=180)
     parser.add_argument("--policy-dir", type=Path, default=DEFAULT_POLICY_DIR)
-    parser.add_argument("--heart", type=Path, help="Override A20 card and campfire weights.")
+    default_heart = DEFAULT_POLICY_DIR / "heart-expanded.json"
+    parser.add_argument("--heart", type=Path, default=default_heart if default_heart.is_file() else None,
+                        help="Override A20 card, campfire, and boss-relic weights.")
     parser.add_argument("--rl-model", type=Path, help="Optional Route A PyTorch checkpoint for out-of-combat decisions.")
     parser.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl")
     parser.add_argument("--max-actions", type=int, default=3000)
@@ -252,6 +254,7 @@ def main():
     if bad:
         parser.error(f'Invalid seed code(s): {", ".join(bad)}')
 
+    character = args.character if args.character in VALID_CHARACTERS else normalize_character(args.character)
     client = Client(args.port)
     engine = EngineCombat(args.engine_port, args.combat_timeout)
     models = load_policies(args.policy_dir, args.heart)
@@ -275,7 +278,7 @@ def main():
         )
 
     try:
-        evaluate(client, seeds, args.character, args.ascension, args.out, run_autoplay)
+        evaluate(client, seeds, character, args.ascension, args.out, run_autoplay)
     except KeyboardInterrupt:
         parser.exit(130, "Evaluation stopped.\n")
     except (RuntimeError, ClientError, EngineError, OSError, ValueError) as error:

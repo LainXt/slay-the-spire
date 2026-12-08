@@ -499,8 +499,9 @@ def grid_score(state, option):
         if card_id in UPGRADE_TIERS:
             bonus = 0.0
             deck = deck_counts(state)
+            relics = relic_ids(state)
             # Upgrade synergies: Limit Break+ matters hugely when we already have strength.
-            if card_id == "Limit Break" and not has_strength_scaling(deck, relic_ids(state)):
+            if card_id == "Limit Break" and not has_strength_scaling(deck, relics):
                 bonus -= 2.5
             if card_id == "Body Slam" and deck["Barricade"] + deck["Entrench"] + deck["Impervious"] + deck["Power Through"] == 0:
                 bonus -= 2.0
@@ -508,6 +509,14 @@ def grid_score(state, option):
                 bonus += 0.6
             if card_id == "Dark Embrace" and (deck["Corruption"] or deck["Fiend Fire"] or deck["Second Wind"]):
                 bonus += 0.8
+            if card_id == "Catalyst" and has_poison_engine(deck, relics):
+                bonus += 0.7
+            if card_id == "Accuracy" and has_shiv_engine(deck, relics):
+                bonus += 0.6
+            if card_id == "Consume" and (deck["Capacitor"] > 0 or bool(relics & {"Inserter", "Runic Capacitor"})):
+                bonus += 0.7
+            if card_id == "Eruption" and state.get("act", 1) == 1:
+                bonus += 0.6
             return UPGRADE_TIERS[card_id] + bonus
         if card_id == "Bash" and state.get("act", 1) == 1:
             return 4.0
@@ -525,7 +534,12 @@ def grid_score(state, option):
         if card_id.startswith("Defend_"):
             # With Corruption, Defend is a 0-cost exhaustable skill — prefer removing Strikes first.
             penalty = 0.7 if deck["Corruption"] > 0 else 0.0
-            return 2.3 - penalty - card.get("upgrades", 0)
+            # Watcher with real block tools prefers trimming Defend_P aggressively to keep Wrath turns lethal.
+            watcher_bonus = 1.5 if (
+                state.get("class") == "WATCHER"
+                and (deck["TalkToTheHand"] + deck["MentalFortress"] + deck["Wallop"] + deck["Halt"]) >= 1
+            ) else 0.0
+            return 2.3 + watcher_bonus - penalty - card.get("upgrades", 0)
         if card_id in LOW_VALUE:
             return 1.8 - 0.5 * card.get("upgrades", 0)
         return 0.2
@@ -915,6 +929,8 @@ def shop_score(state, option):
         if any(card.get("type") == "CURSE" for card in removable):
             return 4.2
         if any(card["id"].startswith(("Strike_", "Defend_")) for card in removable):
+            if state.get("class") == "WATCHER":
+                return 2.1 - inventory["purge_cost"] / 160
             return 1.25 - inventory["purge_cost"] / 170
         return None
     # The shop's choice indices omit unaffordable stock and can include purge at index zero.

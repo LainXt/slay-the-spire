@@ -14,9 +14,11 @@ Python 入口为 `python agent.py` 或 `python agent.py play [参数]`。启动�
 
 ### 四职业统一启动入口
 
-Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观者通过 `--character` 自动路由到本地原生战斗求解器（`sts1-engine-solver`）+ 强化后的四职业局外策略（默认加载 `policies/heart-expanded.json`）：
+Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观者通过 `--character` 自动路由到本地原生战斗求解器（`sts1-engine-solver`）+ 强化后的四职业局外策略（默认加载 `policies/heart-expanded.json`）。也可以直接双击 `PlayCharacter.cmd` 在菜单里选职业，或传入职业名：
 
 ```powershell
+.\PlayCharacter.cmd                                             # 交互式选择 1-4 职业
+.\PlayCharacter.cmd silent                                      # 直接启动静默猎手
 .\.venv\Scripts\python.exe agent.py play --character ironclad   # 铁甲战士 → Apotheosis (pi3c10)
 .\.venv\Scripts\python.exe agent.py play --character silent     # 静默猎手 → 原生求解器 + 四职业局外策略
 .\.venv\Scripts\python.exe agent.py play --character defect     # 故障机器人 → 原生求解器 + 四职业局外策略
@@ -27,18 +29,24 @@ Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观
 
 ### 在另一台 Windows 电脑安装
 
-本机已装在 `%LOCALAPPDATA%\Apotheosis`。迁移时先安装游戏、Git 和 uv，在 Steam 订阅 ModTheSpire、BaseMod 和原版 CommunicationMod，然后执行以下命令。这里固定到本项目实机验证过的上游版本。
+本机已装在 `%LOCALAPPDATA%\Apotheosis`。迁移到新电脑时，先安装游戏、Git 和 uv，在 Steam 订阅 ModTheSpire、BaseMod 和原版 CommunicationMod，然后直接运行一键部署脚本（会自动拉取固定版本、同步虚拟环境并配置游戏）：
 
 ```powershell
-git clone https://github.com/StS-Apotheosis/Apotheosis.git "$env:LOCALAPPDATA\Apotheosis"
-Push-Location "$env:LOCALAPPDATA\Apotheosis"
-git checkout --detach d27aa91a56315a850d64124b692101e34fc1abd2
-uv sync --locked
-uv run python setup_game.py
-Pop-Location
+.\SetupApotheosis.cmd
+# 若游戏或工坊目录未被自动识别，可显式指定路径：
+.\setup_apotheosis.ps1 -GameDir "D:\steam\steamapps\common\SlayTheSpire" -ModsDir "D:\steam\steamapps\workshop\content\646570"
 ```
 
-自定义安装目录时，把环境变量 `APOTHEOSIS_HOME` 设为包含 `game.json` 和 `.venv` 的目录。游戏或工坊目录未被自动识别时，给 `setup_game.py` 传 `--game` 和 `--mods`。模型来源及安装细节见 [Apotheosis 上游项目](https://github.com/StS-Apotheosis/Apotheosis)。
+自定义安装目录时，把环境变量 `APOTHEOSIS_HOME` 设为包含 `game.json` 和 `.venv` 的目录。模型来源及安装细节见 [Apotheosis 上游项目](https://github.com/StS-Apotheosis/Apotheosis)。
+
+### 战绩与胜率统计（四职业汇总）
+
+使用 `analyze_runs.py` 可汇总 Apotheosis 对局日志、本地 `training-data/` 轨迹以及 Steam `runs/` 历史，按职业输出胜率、A20 碎心率、平均到达层数、各幕通关率及最常见死因：
+
+```powershell
+.\.venv\Scripts\python.exe analyze_runs.py --ascension 20
+.\.venv\Scripts\python.exe analyze_runs.py --include-steam --apotheosis --traces training-data --ascension 20
+```
 
 ## 实验工具 · 自研策略、求解器与 MCP
 

@@ -135,7 +135,11 @@ def load_policies(directory, heart_path=None):
     path = heart_path if heart_path is not None else directory / "heart.json"
     if heart_path is not None or path.exists():
         heart = json.loads(path.read_text(encoding="utf-8"))
-        if heart.get("version") != 1 or not all(isinstance(heart.get(t), dict) for t in ("cards", "camp")):
+        if (
+            heart.get("version") not in {1, 2}
+            or not all(isinstance(heart.get(t), dict) for t in ("cards", "camp"))
+            or ("boss_relics" in heart and not isinstance(heart["boss_relics"], dict))
+        ):
             raise ValueError(f"Incompatible policy file: {path}")
         models["a20_heart"] = heart
     return models
@@ -481,11 +485,38 @@ def event_score(state, option):
                 return 2.5 if (hp_ratio < 0.35 and "Mark of the Bloom" not in relics) else -2.0
         if event in {"Ghosts", "Council of Ghosts"}:
             if label in {"accept", "接受"}:
-                if "Toxic Egg 2" in relics:
+                deck = deck_counts(state)
+                if "Toxic Egg 2" in relics or deck["Well Laid Plans"] > 0 or deck["Burst"] > 0 or deck["Echo Form"] > 0:
                     return 4.5
-                return 3.2 if (max_hp >= 50 and hp >= 22 and deck_counts(state)["Feed"] == 0) else -1.0
+                return 3.2 if (max_hp >= 50 and hp >= 22 and deck["Feed"] == 0) else -1.0
             if label in {"refuse", "拒绝"}:
                 return 1.0
+        if event in {"Vampires", "Vampires(?)"}:
+            deck = deck_counts(state)
+            strikes = sum(copies for cid, copies in deck.items() if cid.startswith("Strike_"))
+            if "blood vial" in label or "血瓶" in label:
+                return 3.8 if strikes >= 3 else 2.2
+            if label in {"accept", "接受"}:
+                return 2.4 if (strikes >= 4 and deck["Feed"] == 0 and hp_ratio < 0.7 and state.get("class") != "WATCHER") else -1.5
+            if label in {"refuse", "拒绝"}:
+                return 1.5
+        if event in {"Colosseum", "The Colosseum"}:
+            if label in {"victory", "胜利"}:
+                return 3.6 if hp_ratio >= 0.6 else -1.0
+            if label in {"cowardice", "懦弱"}:
+                return 1.2
+        if event in {"Drug Dealer", "Augmenter"}:
+            deck = deck_counts(state)
+            basics = sum(copies for cid, copies in deck.items() if cid.startswith(("Strike_", "Defend_")))
+            if "mutagen" in label or "诱变" in label:
+                return 3.8 if (relics & {"Orange Pellets", "Clockwork Souvenir"} or state.get("class") in {"IRONCLAD", "WATCHER"}) else 2.8
+            if "test subject" in label or "实验对象" in label or "transform" in label or "变化" in label:
+                return 3.5 if basics >= 5 else 2.0
+            if "j.a.x" in label:
+                return 1.0
+        if event == "The Mausoleum":
+            if label in {"open coffin", "打开棺材"}:
+                return 3.4 if (has_omamori or "Blue Candle" in relics) else -0.5
         if event == "Big Fish":
             if label in {"banana", "香蕉"}:
                 return 4.0 if (hp_ratio < 0.65 and "Mark of the Bloom" not in relics) else 0.5

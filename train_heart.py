@@ -11,8 +11,9 @@ from pathlib import Path
 import random
 
 from heart_policy import choice_features, linear_score
-from train_policy import history_records, write_model
 from local_policy import DEFAULT_POLICY_DIR
+from run_strategy import ENERGY_RELICS, POTION_SHOP_VALUE, RELIC_SHOP_VALUE
+from train_policy import history_records, write_model
 
 
 STARTER_DECKS = {
@@ -119,18 +120,29 @@ def reconstruct_state_at_floor(run, floor):
             continue
         for card in event.get("cards_obtained") or ():
             deck[base_card_id(card)] += 1
-        for card in event.get("cards_removed") or ():
+        for card in (*((event.get("cards_removed") or ())), *((event.get("cards_transformed") or ()))):
             cid = base_card_id(card)
             if deck[cid] > 0:
                 deck[cid] -= 1
 
-    deck = Counter({k: v for k, v in deck.items() if v > 0})
+    final_relics = set(run.get("relics") or ())
     relics = set(neow.get("relicsObtained") or ())
     relics.update(r["key"] for r in (run.get("relics_obtained") or ()) if isinstance(r, dict) and r.get("key") and int(r.get("floor", 999)) < floor)
     relics.update(
         r.get("picked") for f, r in zip((17, 34), run.get("boss_relics") or ())
         if isinstance(r, dict) and f < floor and r.get("picked")
     )
+    for item, p_floor in zip(run.get("items_purchased") or (), run.get("item_purchase_floors") or ()):
+        if not item or int(p_floor) >= floor:
+            continue
+        if item in final_relics or item in RELIC_SHOP_VALUE or item in ENERGY_RELICS:
+            relics.add(item)
+        elif item in POTION_SHOP_VALUE or "Potion" in item or item.endswith(("Brew", "Juice", "Oil", "Jar", "Elixir")):
+            continue
+        else:
+            deck[base_card_id(item)] += 1
+
+    deck = Counter({k: v for k, v in deck.items() if v > 0})
 
     act_boss = None
     boss_floor = 16 if floor <= 16 else 33 if floor <= 33 else 50
@@ -288,9 +300,16 @@ def train(runs, extra_runs=(), reference=None, *, priority_runs=(), priority_wei
              "characters": dict(Counter(c for _, c in episodes)), "evaluation": {}}
     for task in ("camp", "cards", "boss_relics"):
         training, test = [], []
-        for (seed, _), rows in episodes.items():
-            target = test if seed in held else training
-            target.extend((t, opts, w) for name, t, opts, w in rows if name == task)
+        train_by_char = Counter()
+        test_by_char = defaultdict(list)
+        for (seed, character), rows in episodes.items():
+            task_rows = [(t, opts, w) for name, t, opts, w in rows if name == task]
+            if seed in held:
+                test.extend(task_rows)
+                test_by_char[character].extend(task_rows)
+            else:
+                training.extend(task_rows)
+                train_by_char[character] += len(task_rows)
         if not test or not training:
             if task == "boss_relics":
                 continue
@@ -300,8 +319,25 @@ def train(runs, extra_runs=(), reference=None, *, priority_runs=(), priority_wei
         picked = Counter(chosen for chosen, _, _ in training)
         offered = Counter(t for _, opts, _ in training for t in opts)
         baseline = sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in test)
-        model["evaluation"][task] = {"train": len(training), "test": len(test), "correct": hits,
-                                     "pick_rate_correct": baseline}
+        by_char = {}
+        for character in sorted(set(train_by_char) | set(test_by_char)):
+            char_test = test_by_char[character]
+            char_entry = {
+                "train": train_by_char[character],
+                "test": len(char_test),
+                "correct": sum(max(opts, key=lambda t: linear_score(weights, opts[t])) == chosen for chosen, opts, _ in char_test),
+                "pick_rate_correct": sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in char_test),
+            }
+            if reference is not None and task in reference:
+                char_entry["reference_correct"] = sum(
+                    max(opts, key=lambda t: linear_score(reference[task], opts[t])) == chosen
+                    for chosen, opts, _ in char_test
+                )
+            by_char[character] = char_entry
+        model["evaluation"][task] = {
+            "train": len(training), "test": len(test), "correct": hits,
+            "pick_rate_correct": baseline, "by_character": by_char,
+        }
         if reference is not None and task in reference:
             model["evaluation"][task]["reference_correct"] = sum(
                 max(opts, key=lambda t: linear_score(reference[task], opts[t])) == chosen

@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from heart_policy import choice_features, linear_score
+from heart_policy import choice_features, context_from_state, linear_score
 from train_policy import write_model
 
 
@@ -69,7 +69,8 @@ def fit_pairs(model, pairs):
         if a[4] == b[4] or a[5] == b[5]:
             raise ValueError("The pair has no distinct choice with a checkpoint HP preference.")
         better, worse = (a, b) if a[5] > b[5] else (b, a)
-        features = [choice_features("cards", segment[4], before["class"], int(start)) for segment in (better, worse)]
+        deck_ctx = context_from_state(before)
+        features = [choice_features("cards", segment[4], before["class"], int(start), deck_context=deck_ctx) for segment in (better, worse)]
         margin = linear_score(weights, features[0]) - linear_score(weights, features[1])
         # One bounded logistic update per seed. HP determines direction, not weight.
         step = .05 / (1 + math.exp(max(-60, min(60, margin))))
