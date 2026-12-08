@@ -7,7 +7,7 @@ from pathlib import Path
 
 from decision import is_combat
 from expert_policy import comparison_votes, preferred_token, state_features
-from heart_policy import choice_features, context_from_state, linear_score, trained_choice
+from heart_policy import boss_relic_prior, choice_features, context_from_state, linear_score, trained_choice
 from run_strategy import (
     boss_relic_score, card_value, deck_counts, grid_score, path_score,
     relic_ids, reward_score, shop_score, transform_value,
@@ -262,6 +262,9 @@ def baseline_action(state, models, area, scores):
             ordinary = {"choose:rest", "choose:smith", "choose:recall"}
             if hp >= .65 and all(o["token"] in ordinary for o, _ in scores if o["action"] == "choose"):
                 return rest_actions["choose:smith"], "rules"
+    if contextual and state["screen_type"] == "BOSS_REWARD":
+        relic_prior = boss_relic_prior(state, [option for option, _ in contextual], models.get("a20_heart"))
+        return max(contextual, key=lambda item: item[1] + relic_prior.get(item[0]["token"], 0.0))[0], "rules"
     if contextual and (area == "route" or deck_aware_reward(state)):
         counts = models.get(area, {})
         keys = decision_keys(state)

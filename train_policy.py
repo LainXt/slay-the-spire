@@ -1,8 +1,11 @@
 """Train each local policy on pre-action demonstrations or historical card offers."""
 
 import argparse
+import gzip
 import hashlib
+import io
 import json
+import tarfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from zipfile import ZipFile
@@ -13,28 +16,108 @@ from local_policy import (
     AREAS, DEFAULT_POLICY_DIR, action_key, candidates, decision_keys, learned_score, phase_keys,
 )
 
+HISTORY_SUFFIXES = {".run", ".json", ".jsonl", ".zip", ".gz", ".tgz", ".tar"}
+
+
+def unwrap_run_record(record):
+    """Unwrap Mega Crit monthly telemetry envelopes (`{\"event\": {...}}`) into run dicts."""
+    if isinstance(record, dict) and isinstance(record.get("event"), dict):
+        event = record["event"]
+        if "character_chosen" in event or "ascension_level" in event or "card_choices" in event:
+            return event
+    return record
+
+
+def _iter_json_stream(stream, is_jsonl):
+    if is_jsonl:
+        for raw_line in stream:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if isinstance(item, list):
+                for entry in item:
+                    yield unwrap_run_record(entry)
+            else:
+                yield unwrap_run_record(item)
+        return
+    try:
+        records = json.loads(stream.read())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return
+    if isinstance(records, list):
+        for entry in records:
+            yield unwrap_run_record(entry)
+    else:
+        yield unwrap_run_record(records)
+
+
+def _archive_entry_mode(filename):
+    lower = filename.lower()
+    if lower.endswith((".jsonl", ".jsonl.gz")):
+        return "jsonl"
+    if lower.endswith((".run", ".json", ".run.gz", ".json.gz")):
+        return "json"
+    return None
+
 
 def history_records(path):
+    path = Path(path)
     if path.is_dir():
         for child in sorted(path.rglob("*")):
-            if child.is_file() and child.suffix.lower() in {".run", ".json", ".jsonl", ".zip"}:
+            if child.is_file() and child.suffix.lower() in HISTORY_SUFFIXES:
                 yield from history_records(child)
         return
-    if path.suffix.lower() == ".zip":
+    lower = path.name.lower()
+    if lower.endswith((".tar.gz", ".tgz", ".tar")):
+        with tarfile.open(path, "r:*") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                mode = _archive_entry_mode(member.name)
+                if not mode:
+                    continue
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    continue
+                if member.name.lower().endswith(".gz"):
+                    with gzip.GzipFile(fileobj=extracted) as gz_stream:
+                        yield from _iter_json_stream(gz_stream, mode == "jsonl")
+                else:
+                    yield from _iter_json_stream(extracted, mode == "jsonl")
+        return
+    if lower.endswith(".zip"):
         with ZipFile(path) as archive:
             for entry in archive.infolist():
-                if Path(entry.filename).suffix.lower() in {".run", ".json", ".jsonl"}:
-                    yield from decode_history(archive.read(entry), Path(entry.filename).suffix.lower())
+                if entry.is_dir():
+                    continue
+                mode = _archive_entry_mode(entry.filename)
+                if not mode:
+                    continue
+                with archive.open(entry) as raw_stream:
+                    if entry.filename.lower().endswith(".gz"):
+                        with gzip.GzipFile(fileobj=raw_stream) as gz_stream:
+                            yield from _iter_json_stream(gz_stream, mode == "jsonl")
+                    else:
+                        yield from _iter_json_stream(raw_stream, mode == "jsonl")
+        return
+    if lower.endswith(".gz"):
+        mode = _archive_entry_mode(lower) or "json"
+        with gzip.open(path, "rb") as gz_stream:
+            yield from _iter_json_stream(gz_stream, mode == "jsonl")
+        return
+    if path.suffix.lower() == ".jsonl":
+        with path.open("rb") as raw_stream:
+            yield from _iter_json_stream(raw_stream, True)
         return
     yield from decode_history(path.read_bytes(), path.suffix.lower())
 
 
 def decode_history(data, suffix):
-    if suffix == ".jsonl":
-        yield from (json.loads(line) for line in data.splitlines() if line.strip())
-    else:
-        records = json.loads(data)
-        yield from records if isinstance(records, list) else [records]
+    yield from _iter_json_stream(io.BytesIO(data), suffix == ".jsonl")
 
 
 def card_token(card):

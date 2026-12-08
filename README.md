@@ -12,6 +12,19 @@
 
 Python 入口为 `python agent.py` 或 `python agent.py play [参数]`。启动器使用 Apotheosis 自己的虚拟环境与游戏存档，每局的操作、同步日志和结果保存在安装目录的 `runs/bridge/` 下。查看全部启动选项可运行 `.\Apotheosis.cmd --help`。
 
+### 四职业统一启动入口
+
+Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观者通过 `--character` 自动路由到本地原生战斗求解器（`sts1-engine-solver`）+ 强化后的四职业局外策略（默认加载 `policies/heart-expanded.json`）：
+
+```powershell
+.\.venv\Scripts\python.exe agent.py play --character ironclad   # 铁甲战士 → Apotheosis (pi3c10)
+.\.venv\Scripts\python.exe agent.py play --character silent     # 静默猎手 → 原生求解器 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character defect     # 故障机器人 → 原生求解器 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character watcher    # 观者 → 原生求解器 + 四职业局外策略
+```
+
+运行猎手 / 机器人 / 观者前需先启动启用了 BaseMod、CommunicationMod、STS1 Engine Solver 与 Companion 的 Mod 版游戏；停在主菜单时脚本会自动开一局 A20（也支持 `--seed`、`--ascension`、`--record`）。
+
 ### 在另一台 Windows 电脑安装
 
 本机已装在 `%LOCALAPPDATA%\Apotheosis`。迁移时先安装游戏、Git 和 uv，在 Steam 订阅 ModTheSpire、BaseMod 和原版 CommunicationMod，然后执行以下命令。这里固定到本项目实机验证过的上游版本。
@@ -130,6 +143,16 @@ Pop-Location
 ```powershell
 $history = Join-Path $env:TEMP 'Slay-the-Spire-data\runs'
 .\.venv\Scripts\python.exe train_heart.py --history $history
+```
+
+如需接入更大规模的 `.run` / `.json.gz` / `.jsonl.gz` / `.tar.gz`（含 Mega Crit 官方遥测包 `{"event": ...}` 格式），可先流式清洗导出精简的去重 A20 碎心库，再配合顶尖主播 v2.2 NoSL 样本加权训练（同时拟合战后抓牌、篝火与 Boss 遗物三项决策）：
+
+```powershell
+# 1. 从大型原始归档中严格清洗出高质量 A20 碎心局（2020-07 起，去重、剔除指定种子与异常短局）
+.\.venv\Scripts\python.exe train_heart.py --history D:\sts-dumps\2020 --strict-quality --min-timestamp 1593561600 --export-filtered training-data\a20h-clean.jsonl.gz
+
+# 2. 用清洗后的大库打底 + 顶尖主播现版本 NoSL 样本 3 倍加权精调，输出包含 cards / camp / boss_relics 的新权重
+.\.venv\Scripts\python.exe train_heart.py --history training-data\a20h-clean.jsonl.gz --priority-history .\training-data\streamer-nosl --priority-weight 3.0 --out policies\heart-expanded.json
 ```
 
 当前可用归档含 132 局记录到腐化之心胜利的 A20 对局，四个角色均有覆盖。数据来源没有逐局标出 SL 规则，因此这些样本仅能视为 A20 碎心示范，不能声称为 A20 SL 连胜数据。种子级留出集上的选牌命中率约 68%，篝火选择约 89%。这衡量对人类示范的拟合，不能替代策略通关率。燃烧精英路线和三钥匙行为属于明确规则，目前没有足够可核验的公开逐局轨迹来训练它们。

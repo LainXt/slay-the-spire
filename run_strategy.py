@@ -61,10 +61,19 @@ ROLE_CARDS = {
 
 DEPENDENCIES = {
     "Catalyst": {"Deadly Poison", "Bouncing Flask", "Noxious Fumes", "Poisoned Stab", "Corpse Explosion", "Crippling Poison", "Envenom"},
+    "Bane": {"Deadly Poison", "Bouncing Flask", "Noxious Fumes", "Poisoned Stab", "Corpse Explosion", "Crippling Poison", "Envenom"},
     "Limit Break": {"Inflame", "Spot Weakness", "Demon Form", "Flex", "Rupture", "Vajra", "Girya", "Du-Vu Doll", "Shuriken", "Brimstone"},
-    "Reflex": {"Acrobatics", "Prepared", "Calculated Gamble", "Dagger Throw", "Survivor"},
+    "Reflex": {"Acrobatics", "Prepared", "Calculated Gamble", "Dagger Throw", "Survivor", "Tools of the Trade", "Concentrate"},
+    "Tactician": {"Acrobatics", "Prepared", "Calculated Gamble", "Dagger Throw", "Survivor", "Tools of the Trade", "Concentrate"},
     "Accuracy": {"Blade Dance", "Cloak And Dagger", "Infinite Blades", "Storm of Steel"},
+    "Finisher": {"Blade Dance", "Cloak And Dagger", "Backstab", "Adrenaline", "Prepared", "Infinite Blades", "Endless Agony"},
     "Consume": {"Capacitor", "Inserter", "Runic Capacitor"},
+    "Multi-Cast": {"Darkness", "Doom and Gloom", "Plasma", "Fusion", "Nuclear Battery", "Symbiotic Virus", "Loop"},
+    "Blizzard": {"Glacier", "Cold Snap", "Coolheaded", "Chill", "Rainbow"},
+    "Thunder Strike": {"Ball Lightning", "Electrodynamics", "Static Discharge", "Storm", "Tempest", "Zap"},
+    "Nirvana": {"CutThroughFate", "ThirdEye", "Foresight", "JustLucky", "Weave"},
+    "Weave": {"CutThroughFate", "ThirdEye", "Foresight", "JustLucky"},
+    "Establishment": {"Meditate", "Protect", "SandsOfTime", "WindmillStrike", "Perseverance", "Worship", "BattleHymn"},
     "Barricade": {"Impervious", "Power Through", "Entrench", "Second Wind", "Feel No Pain", "Flame Barrier", "Corruption"},
     "Entrench": {"Barricade", "Impervious", "Power Through", "Second Wind", "Feel No Pain", "Corruption", "Calipers"},
     "Body Slam": {"Barricade", "Entrench", "Impervious", "Power Through", "Second Wind", "Feel No Pain", "Shrug It Off", "Flame Barrier"},
@@ -77,6 +86,9 @@ LOW_VALUE = {
     "Clash", "Wild Strike", "Reckless Charge", "Searing Blow", "Fire Breathing", "Flex",
     "Concentrate", "Bane", "Riddle With Holes", "Distraction", "Heel Hook", "Reprogram",
     "Scrape", "Thunderclap", "Rampage", "Havoc", "Infernal Blade", "Warcry", "Berserk",
+    "Setup", "Grand Finale", "Unload", "Choke", "Outmaneuver", "Masterful Stab",
+    "Claw", "Hello World", "Stack", "Steam", "Amplify", "Force Field", "White Noise",
+    "Alpha", "ConjureBlade", "ForeignInfluence", "PressurePoints", "Study", "Swivel", "WreathOfFlame",
 }
 
 STRONG = {
@@ -84,8 +96,11 @@ STRONG = {
     "Disarm", "Battle Trance", "Exhume", "Immolate", "Power Through", "Second Wind",
     "Apotheosis", "PanicButton", "MasterOfStrategy",
     "Die Die Die", "Adrenaline", "Wraith Form v2", "Malaise", "Corpse Explosion", "Well Laid Plans",
+    "After Image", "Alchemize", "Footwork", "Blade Dance", "Acrobatics", "Calculated Gamble", "PiercingWail", "Night Terror",
     "Glacier", "Seek", "Defragment", "Biased Cognition", "Electrodynamics", "Echo Form", "Core Surge",
-    "Scrawl", "Vault", "Tantrum", "Adaptation", "MentalFortress", "InnerPeace", "Meditate",
+    "Coolheaded", "Fission", "Loop", "Capacitor", "Self Repair", "Hologram", "Buffer", "Genetic Algorithm",
+    "Scrawl", "Vault", "Tantrum", "Adaptation", "Rushdown", "MentalFortress", "InnerPeace", "Meditate",
+    "FearNoEvil", "TalkToTheHand", "Wallop", "LessonLearned", "Omniscience", "EmptyMind", "CutThroughFate", "Foresight",
 }
 
 # Cards whose upgrade changes cost, targeting, exhaust behavior, draw count, or AoE/debuff duration.
@@ -108,16 +123,44 @@ UPGRADE_TIERS = {
     "Entrench": 5.2,
     "Barricade": 5.2,
     "Exhume": 5.2,
+    # Silent Tier 1
     "Wraith Form v2": 6.5,
     "Well Laid Plans": 6.0,
+    "Calculated Gamble": 5.9,
+    "Prepared": 5.7,
+    "Catalyst": 5.8,
+    "Malaise": 5.7,
+    "Alchemize": 5.6,
     "Neutralize": 5.5,
+    "After Image": 5.4,
+    "Footwork": 5.4,
+    "Blade Dance": 5.3,
+    "Night Terror": 5.3,
+    # Defect Tier 1
     "Defragment": 6.0,
     "Fission": 6.0,
     "Seek": 5.8,
-    "Biased Cognition": 5.5,
-    "Eruption": 6.5,
+    "Biased Cognition": 5.6,
+    "Coolheaded": 5.5,
+    "Hologram": 5.5,
+    "Zap": 5.4,
+    "Loop": 5.3,
+    "Capacitor": 5.2,
+    "Echo Form": 5.2,
+    "Buffer": 5.2,
+    # Watcher Tier 1
+    "Eruption": 6.6,
+    "Tantrum": 5.9,
     "TalkToTheHand": 5.8,
     "Adaptation": 5.8,
+    "Rushdown": 5.8,
+    "MentalFortress": 5.7,
+    "Scrawl": 5.6,
+    "Vault": 5.6,
+    "Meditate": 5.5,
+    "InnerPeace": 5.4,
+    "EmptyMind": 5.3,
+    "Omniscience": 5.3,
     # Tier 2: high-value upgrades
     "Battle Trance": 4.8,
     "Burning Pact": 4.8,
@@ -146,6 +189,57 @@ UPGRADE_TIERS = {
     "Dual Wield": 4.1,
     "Metallicize": 4.0,
     "Combust": 4.0,
+    # Silent Tier 2
+    "Acrobatics": 4.9,
+    "Noxious Fumes": 4.9,
+    "Burst": 4.8,
+    "Terror": 4.8,
+    "Glass Knife": 4.8,
+    "Bouncing Flask": 4.7,
+    "Crippling Poison": 4.7,
+    "Accuracy": 4.7,
+    "Tactician": 4.6,
+    "Reflex": 4.6,
+    "PiercingWail": 4.5,
+    "Leg Sweep": 4.5,
+    "Backflip": 4.4,
+    "Deadly Poison": 4.3,
+    "Dagger Throw": 4.2,
+    "Skewer": 4.4,
+    # Defect Tier 2
+    "Dualcast": 4.9,
+    "Electrodynamics": 4.9,
+    "Consume": 4.8,
+    "Darkness": 4.8,
+    "Self Repair": 4.8,
+    "Glacier": 4.7,
+    "Sunder": 4.7,
+    "Core Surge": 4.6,
+    "Compile Driver": 4.5,
+    "Turbo": 4.5,
+    "All For One": 4.5,
+    "Doom and Gloom": 4.4,
+    "Chill": 4.4,
+    "Reinforced Body": 4.4,
+    "Genetic Algorithm": 4.3,
+    "Ball Lightning": 4.3,
+    "Cold Snap": 4.2,
+    # Watcher Tier 2
+    "Wallop": 4.9,
+    "Halt": 4.8,
+    "CutThroughFate": 4.8,
+    "FearNoEvil": 4.7,
+    "Foresight": 4.7,
+    "ThirdEye": 4.6,
+    "LessonLearned": 4.6,
+    "Vigilance": 4.5,
+    "WheelKick": 4.5,
+    "BowlingBash": 4.5,
+    "Conclude": 4.5,
+    "EmptyFist": 4.4,
+    "EmptyBody": 4.4,
+    "FlurryOfBlows": 4.3,
+    "SimmeringFury": 4.4,
 }
 
 EXHAUST_SOURCES = {"True Grit", "Second Wind", "Burning Pact", "Fiend Fire", "Sever Soul", "Corruption"}
@@ -158,6 +252,24 @@ STRENGTH_SOURCES = {"Inflame", "Spot Weakness", "Demon Form", "Limit Break", "Ru
 STRENGTH_RELICS = {"Vajra", "Girya", "Du-Vu Doll", "Shuriken", "Brimstone", "Red Skull", "Sling", "MutagenicStrength"}
 MULTI_HIT_ATTACKS = {"Pummel", "Sword Boomerang", "Twin Strike", "Whirlwind", "Heavy Blade", "Fiend Fire", "Reaper"}
 SELF_DAMAGE_CARDS = {"Bloodletting", "Offering", "Hemokinesis", "Combust", "Brutality"}
+# Silent archetypes
+POISON_CARDS = {"Deadly Poison", "Bouncing Flask", "Noxious Fumes", "Poisoned Stab", "Corpse Explosion", "Crippling Poison", "Envenom", "Catalyst"}
+SHIV_GENERATORS = {"Blade Dance", "Cloak And Dagger", "Infinite Blades", "Storm of Steel"}
+DISCARD_SOURCES = {"Acrobatics", "Calculated Gamble", "Prepared", "Dagger Throw", "Tools of the Trade", "Survivor", "Concentrate"}
+DISCARD_PAYOFFS = {"Reflex", "Tactician", "Eviscerate", "Sneaky Strike"}
+# Defect archetypes
+FOCUS_SOURCES = {"Defragment", "Biased Cognition", "Consume"}
+FOCUS_RELICS = {"DataDisk"}
+ORB_SLOT_SOURCES = {"Capacitor", "Runic Capacitor", "Inserter"}
+FROST_GENERATORS = {"Glacier", "Cold Snap", "Coolheaded", "Chill", "Rainbow"}
+ORB_GENERATORS = FROST_GENERATORS | {"Ball Lightning", "Doom and Gloom", "Electrodynamics", "Darkness", "Tempest", "Chaos", "Zap", "Static Discharge"}
+DEFECT_ZERO_COST = {"Claw", "FTL", "Beam Cell", "Go for the Eyes", "Turbo", "Overclock", "BootSequence", "Steam", "Zap"}
+# Watcher archetypes
+WRATH_ENTRIES = {"Eruption", "Tantrum", "Indignation", "Crescendo", "SimmeringFury"}
+CALM_ENTRIES = {"Vigilance", "FearNoEvil", "InnerPeace", "Meditate", "Tranquility"}
+STANCE_EXITS = {"EmptyFist", "EmptyBody", "EmptyMind"}
+STANCE_PAYOFFS = {"Adaptation", "Rushdown", "MentalFortress", "FlurryOfBlows", "Halt", "Wallop"}
+SCRY_CARDS = {"CutThroughFate", "ThirdEye", "Foresight", "JustLucky", "Weave", "Nirvana"}
 ENERGY_RELICS = {
     "Coffee Dripper", "Fusion Hammer", "Cursed Key", "Runic Dome", "Ectoplasm",
     "Philosopher's Stone", "Mark of Pain", "Velvet Choker", "Sozu", "SlaversCollar",
@@ -235,6 +347,21 @@ RELIC_SHOP_VALUE = {
     "Runic Capacitor": 3.6,
     "DataDisk": 3.5,
     "GoldPlatedCables": 3.8,
+    "Emotion Chip": 3.9,
+    "Symbiotic Virus": 3.7,
+    "Snecko Skull": 3.8,
+    "Paper Crane": 4.2,
+    "Tough Bandages": 4.3,
+    "Tingsha": 4.0,
+    "Ninja Scroll": 3.4,
+    "The Specimen": 3.5,
+    "TwistedFunnel": 3.5,
+    "TeardropLocket": 3.9,
+    "GoldenEye": 3.7,
+    "Damaru": 3.4,
+    "CloakClasp": 3.8,
+    "Duality": 3.7,
+    "Melange": 3.4,
     "Frozen Eye": 2.4,
     "Smiling Mask": 3.0,
     "Meal Ticket": 3.1,
@@ -325,6 +452,29 @@ def has_exhaust_engine(deck, relics):
         or sum(deck[c] for c in EXHAUST_SOURCES) >= 1
         or bool(relics & {"Dead Branch", "Charon's Ashes"})
     )
+
+
+def has_poison_engine(deck, relics):
+    return sum(deck[c] for c in POISON_CARDS) >= 1 or bool(relics & {"Snecko Skull", "TwistedFunnel"})
+
+
+def has_shiv_engine(deck, relics):
+    return sum(deck[c] for c in SHIV_GENERATORS) >= 1 or "Ninja Scroll" in relics
+
+
+def has_discard_engine(deck, relics):
+    return sum(deck[c] for c in DISCARD_SOURCES) >= 2 or bool(relics & {"Tough Bandages", "Tingsha", "HoveringKite"})
+
+
+def has_orb_focus(deck, relics):
+    return sum(deck[c] for c in FOCUS_SOURCES) >= 1 or bool(relics & FOCUS_RELICS)
+
+
+def has_stance_engine(deck, relics):
+    return (
+        sum(deck[c] for c in WRATH_ENTRIES) >= 1
+        and (sum(deck[c] for c in CALM_ENTRIES) >= 1 or sum(deck[c] for c in STANCE_EXITS) >= 1)
+    ) or bool(relics & {"VioletLotus", "TeardropLocket"})
 
 
 def grid_score(state, option):
@@ -431,32 +581,55 @@ def _boss_card_bonus(state, card_id, deck):
     bonus = 0.0
     if act == 1:
         if boss == "Slime Boss":
-            if card_id in {"Immolate", "Whirlwind", "Cleave", "Combust", "Shockwave"}:
+            if card_id in {
+                "Immolate", "Whirlwind", "Cleave", "Combust", "Shockwave",
+                "Corpse Explosion", "All Out Attack", "Dagger Spray", "Die Die Die",
+                "Electrodynamics", "Doom and Gloom", "Sweeping Beam", "Sunder",
+                "BowlingBash", "Conclude", "Consecrate",
+            }:
                 bonus += 0.9 / (1 + deck[card_id])
-            elif card_id in {"Carnage", "Bludgeon", "Hemokinesis", "Fiend Fire", "Evolve"}:
+            elif card_id in {
+                "Carnage", "Bludgeon", "Hemokinesis", "Fiend Fire", "Evolve",
+                "Blade Dance", "Glass Knife", "Terror", "Ball Lightning", "Tantrum", "Wallop", "WheelKick",
+            }:
                 bonus += 0.65 / (1 + deck[card_id])
         elif boss == "Hexaghost":
-            if card_id in {"Inflame", "Spot Weakness", "Demon Form", "Disarm", "Evolve", "Carnage", "Blood for Blood"}:
+            if card_id in {
+                "Inflame", "Spot Weakness", "Demon Form", "Disarm", "Evolve", "Carnage", "Blood for Blood",
+                "Deadly Poison", "Bouncing Flask", "Noxious Fumes", "Crippling Poison", "Malaise", "Catalyst",
+                "Defragment", "Biased Cognition", "Loop", "Darkness", "Consume",
+                "Tantrum", "Adaptation", "Rushdown", "MentalFortress", "TalkToTheHand",
+            }:
                 bonus += 0.85 / (1 + deck[card_id])
-            elif card_id in {"True Grit", "Second Wind", "Fiend Fire"}:
+            elif card_id in {"True Grit", "Second Wind", "Fiend Fire", "Footwork", "Glacier", "FearNoEvil", "InnerPeace"}:
                 bonus += 0.45 / (1 + deck[card_id])
         elif boss == "The Guardian":
-            if card_id in {"Flame Barrier", "Power Through", "Impervious", "Shrug It Off", "Ghostly Armor", "Disarm", "Metallicize"}:
+            if card_id in {
+                "Flame Barrier", "Power Through", "Impervious", "Shrug It Off", "Ghostly Armor", "Disarm", "Metallicize",
+                "Leg Sweep", "Footwork", "PiercingWail", "Malaise", "Backflip", "Dash",
+                "Glacier", "Cold Snap", "Chill", "Coolheaded", "Self Repair", "Reinforced Body", "Buffer",
+                "Wallop", "TalkToTheHand", "MentalFortress", "ThirdEye", "Halt", "DeceiveReality",
+            }:
                 bonus += 0.8 / (1 + deck[card_id])
-            elif card_id in {"Clothesline", "Uppercut", "Spot Weakness"}:
+            elif card_id in {"Clothesline", "Uppercut", "Spot Weakness", "Cloak And Dagger", "Defragment", "Sanctity"}:
                 bonus += 0.5 / (1 + deck[card_id])
     elif act == 2:
         if boss == "The Champ" and card_id in ROLE_CARDS["scaling"]:
             bonus += 0.7 / (1 + deck[card_id])
         elif boss in {"The Collector", "Automaton"} and card_id in ROLE_CARDS["area"]:
             bonus += 0.5 / (1 + deck[card_id])
-        if card_id in {"Disarm", "Flame Barrier", "Shockwave"}:
+        if card_id in {"Disarm", "Flame Barrier", "Shockwave", "PiercingWail", "Malaise", "Glacier", "TalkToTheHand"}:
             bonus += 0.5 / (1 + deck[card_id])
     if state.get("ascension_level") == 20 and act >= 2:
         # A20 Heart preparation: Beat of Death, multi-hits, status flood, and fast scaling.
-        if card_id in {"Feel No Pain", "Disarm", "Evolve", "Shockwave", "Dark Embrace", "Corruption", "Impervious", "Second Wind"}:
+        if card_id in {
+            "Feel No Pain", "Disarm", "Evolve", "Shockwave", "Dark Embrace", "Corruption", "Impervious", "Second Wind",
+            "Wraith Form v2", "After Image", "PiercingWail", "Malaise", "Well Laid Plans", "Footwork", "Catalyst", "Alchemize",
+            "Biased Cognition", "Core Surge", "Defragment", "Glacier", "Echo Form", "Capacitor", "Seek", "Fission", "Buffer", "Self Repair",
+            "MentalFortress", "TalkToTheHand", "Adaptation", "Rushdown", "Scrawl", "Vault", "InnerPeace", "FearNoEvil", "Tantrum", "Meditate",
+        }:
             bonus += 0.55 / (1 + deck[card_id])
-        if card_id == "Flame Barrier" and deck["Flame Barrier"] == 0:
+        if card_id in {"Flame Barrier", "Static Discharge", "Halt"} and deck[card_id] == 0:
             bonus += 0.45
     return bonus
 
@@ -499,6 +672,31 @@ def _relic_card_bonus(card_id, card, relics, deck):
         bonus += 0.85
     if "Tungsten Rod" in relics and card_id in SELF_DAMAGE_CARDS:
         bonus += 0.65
+    # Silent relic synergies
+    if "Snecko Skull" in relics and card_id in POISON_CARDS:
+        bonus += 0.9 / (1 + deck[card_id])
+    if "WristBlade" in relics and (card_id in SHIV_GENERATORS or (card_type == "ATTACK" and cost == 0)):
+        bonus += 0.95 / (1 + deck[card_id])
+    if relics & {"Tough Bandages", "Tingsha", "HoveringKite"} and card_id in (DISCARD_SOURCES | DISCARD_PAYOFFS):
+        bonus += 1.0 / (1 + deck[card_id])
+    if relics & {"Kunai", "Shuriken", "Ornamental Fan"} and card_id in SHIV_GENERATORS:
+        bonus += 0.95 / (1 + deck[card_id])
+    if "Paper Crane" in relics and card_id in {"Leg Sweep", "Crippling Poison", "Sucker Punch", "Malaise", "Neutralize"}:
+        bonus += 0.55 / (1 + deck[card_id])
+    # Defect relic synergies
+    if relics & {"Orange Pellets", "Clockwork Souvenir"} and card_id in {"Biased Cognition", "Wraith Form v2", "Fasting2"}:
+        bonus += 1.4 / (1 + deck[card_id])
+    if relics & {"DataDisk", "GoldPlatedCables", "Runic Capacitor", "Emotion Chip"} and card_id in (ORB_GENERATORS | FOCUS_SOURCES | {"Loop", "Capacitor"}):
+        bonus += 0.55 / (1 + deck[card_id])
+    if "Inserter" in relics and card_id == "Consume":
+        bonus += 1.8 / (1 + deck[card_id])
+    # Watcher relic synergies
+    if "VioletLotus" in relics and card_id in (CALM_ENTRIES | WRATH_ENTRIES | STANCE_EXITS | {"Adaptation", "Rushdown"}):
+        bonus += 0.75 / (1 + deck[card_id])
+    if "GoldenEye" in relics and card_id in SCRY_CARDS:
+        bonus += 0.7 / (1 + deck[card_id])
+    if "Duality" in relics and card_type == "ATTACK" and isinstance(cost, int) and cost <= 1:
+        bonus += 0.45
     return bonus
 
 
@@ -529,9 +727,16 @@ def card_value(state, card):
         "status_clear": 0.7 if act >= 2 and counts["status_clear"] == 0 else 0.1,
     }
 
-    # Slight extra dilution penalty once the deck grows large (unless Corruption/Dead Branch wants fuel).
-    dilution = 0.02 if deck["Corruption"] > 0 and card_type == "SKILL" else 0.045
-    value = -0.72 - 0.48 * deck[card_id] - max(0, size - 20) * dilution
+    # Slight extra dilution penalty once the deck grows large (Watcher strongly prefers lean decks).
+    character = state.get("class")
+    if deck["Corruption"] > 0 and card_type == "SKILL":
+        dilution = 0.02
+    elif character == "WATCHER":
+        dilution = 0.085
+    else:
+        dilution = 0.045
+    size_cap = 14 if character == "WATCHER" else 20
+    value = -0.72 - 0.48 * deck[card_id] - max(0, size - size_cap) * dilution
 
     if card_id in DEPENDENCIES:
         supported = DEPENDENCIES[card_id] & (set(deck) | relics)
@@ -578,6 +783,49 @@ def card_value(state, card):
         value += 0.9 / (1 + deck[card_id])
     if card_id == "Disarm" and state.get("act_boss") in {"Hexaghost", "The Guardian", "The Champ"}:
         value += 1.0 / (1 + deck[card_id])
+
+    # Silent archetype synergies
+    if character == "THE_SILENT":
+        if has_poison_engine(deck, relics) and card_id in {"Catalyst", "Burst", "Bouncing Flask", "Noxious Fumes", "Corpse Explosion", "Crippling Poison"}:
+            value += (1.3 if card_id == "Catalyst" else 0.75) / (1 + deck[card_id])
+        if has_shiv_engine(deck, relics) and card_id in {"Accuracy", "After Image", "Finisher", "Envenom", "Blade Dance"}:
+            value += 0.85 / (1 + deck[card_id])
+        if has_discard_engine(deck, relics) and card_id in (DISCARD_PAYOFFS | {"Acrobatics", "Calculated Gamble", "Prepared"}):
+            value += 0.9 / (1 + deck[card_id])
+        if deck["Wraith Form v2"] > 0 and card_id in {"Well Laid Plans", "Night Terror", "Burst"}:
+            value += 1.0 / (1 + deck[card_id])
+        if card_id == "Alchemize" and "Sozu" in relics:
+            value -= 2.2
+        if card_id == "Corpse Explosion" and deck["Corpse Explosion"] == 0:
+            value += 1.25
+
+    # Defect archetype synergies & orb/focus anti-synergy
+    if character == "DEFECT":
+        if has_orb_focus(deck, relics) and card_id in (FROST_GENERATORS | {"Capacitor", "Loop", "Echo Form", "Electrodynamics"}):
+            value += 0.85 / (1 + deck[card_id])
+        if sum(deck[c] for c in ORB_GENERATORS) >= 3 and card_id in FOCUS_SOURCES:
+            value += 1.0 / (1 + deck[card_id])
+        if card_id == "Core Surge" and (deck["Biased Cognition"] > 0 or act >= 2):
+            value += (1.35 if deck["Biased Cognition"] > 0 else 0.5) / (1 + deck[card_id])
+        if card_id == "Biased Cognition" and (deck["Core Surge"] > 0 or bool(relics & {"Orange Pellets", "Clockwork Souvenir"})):
+            value += 1.2 / (1 + deck[card_id])
+        if card_id in {"Hyperbeam", "Reprogram"} and (has_orb_focus(deck, relics) or sum(deck[c] for c in FROST_GENERATORS) >= 2):
+            value -= 1.8 if act >= 2 else 0.9
+        if card_id == "All For One" and sum(deck[c] for c in DEFECT_ZERO_COST) >= 3:
+            value += 1.2 / (1 + deck[card_id])
+        if card_id == "Self Repair" and deck["Self Repair"] == 0:
+            value += 0.85
+
+    # Watcher stance-dance & lean deck synergies
+    if character == "WATCHER":
+        if has_stance_engine(deck, relics) and card_id in {"Adaptation", "Rushdown", "MentalFortress", "FlurryOfBlows", "InnerPeace", "FearNoEvil", "Tantrum", "EmptyMind"}:
+            value += (1.4 if card_id in {"Adaptation", "Rushdown", "MentalFortress"} else 0.85) / (1 + deck[card_id])
+        if card_id == "TalkToTheHand" and (deck["Tantrum"] > 0 or deck["FlurryOfBlows"] > 0):
+            value += 0.95 / (1 + deck[card_id])
+        if card_id == "LessonLearned":
+            value += 1.3 if act == 1 else 0.6 if act == 2 else -0.5
+        if card_id == "Blasphemy" and state.get("ascension_level") == 20 and act >= 3:
+            value -= 0.7
 
     if card.get("upgrades", 0) > 0:
         value += .55
@@ -636,6 +884,18 @@ def shop_relic_value(state, relic_id):
         value -= 1.2
     elif relic_id == "Meal Ticket" and act >= 3:
         value -= 1.5
+    elif relic_id == "Snecko Skull" and has_poison_engine(deck, relics):
+        value += 1.2
+    elif relic_id in {"Tough Bandages", "Tingsha"} and has_discard_engine(deck, relics):
+        value += 1.5
+    elif relic_id == "Orange Pellets" and (deck["Biased Cognition"] > 0 or deck["Wraith Form v2"] > 0 or deck["Fasting2"] > 0):
+        value += 1.8
+    elif relic_id == "Clockwork Souvenir" and (deck["Biased Cognition"] > 0 or deck["Wraith Form v2"] > 0):
+        value += 1.4
+    elif relic_id in {"DataDisk", "GoldPlatedCables", "Runic Capacitor", "Emotion Chip"} and sum(deck[c] for c in ORB_GENERATORS) >= 3:
+        value += 1.0
+    elif relic_id == "GoldenEye" and sum(deck[c] for c in SCRY_CARDS) >= 2:
+        value += 1.1
     return value
 
 
@@ -694,8 +954,9 @@ def boss_relic_score(state, option):
         cheap = sum(deck[c] for c in (
             "Anger", "Offering", "Corruption", "Blade Dance", "Adrenaline",
             "Calculated Gamble", "Claw", "Scrape", "FlurryOfBlows", "Bloodletting", "Dropkick",
+            "Acrobatics", "Prepared", "Tantrum", "InnerPeace", "FearNoEvil", "EmptyMind",
         ))
-        penalty = 2.5 if ("Dead Branch" in owned or deck["Corruption"] > 0) else 0.0
+        penalty = 2.5 if ("Dead Branch" in owned or deck["Corruption"] > 0 or state.get("class") == "WATCHER") else 0.0
         return 2.9 - min(3, cheap) * .75 - penalty
     if relic == "Mark of Pain":
         can_clear_wounds = deck["Evolve"] or deck["Second Wind"] or deck["Fiend Fire"] or "Medical Kit" in owned
@@ -704,7 +965,12 @@ def boss_relic_score(state, option):
         # Snecko Eye + Runic Pyramid is a classic run-ending hand clog trap.
         if "Snecko Eye" in owned:
             return -3.0
-        bonus = 0.6 if (deck["Fiend Fire"] or deck["Second Wind"] or deck["Corruption"] or deck["Offering"]) else 0.0
+        bonus = 0.6 if (
+            deck["Fiend Fire"] or deck["Second Wind"] or deck["Corruption"] or deck["Offering"]
+            or deck["Wraith Form v2"] or deck["Catalyst"] or deck["Calculated Gamble"]
+            or deck["Biased Cognition"] or deck["Seek"]
+            or deck["Tantrum"] or deck["Adaptation"] or deck["Rushdown"] or deck["MentalFortress"]
+        ) else 0.0
         return 3.6 + bonus
     if relic == "Snecko Eye":
         if "Runic Pyramid" in owned:
@@ -714,7 +980,8 @@ def boss_relic_score(state, option):
             if isinstance(c.get("cost"), int) and c["cost"] >= 2
         )
         zero_cost = sum(c.get("copies", 1) for c in cards if c.get("cost") == 0)
-        return 2.8 + min(1.5, high_cost * 0.35) - min(1.5, zero_cost * 0.3)
+        watcher_penalty = 0.7 if state.get("class") == "WATCHER" and high_cost < 3 else 0.0
+        return 2.8 + min(1.5, high_cost * 0.35) - min(1.5, zero_cost * 0.3) - watcher_penalty
     if relic == "Coffee Dripper":
         sustain = (
             ("Burning Blood" in owned)
@@ -724,6 +991,7 @@ def boss_relic_score(state, option):
             + ("Meal Ticket" in owned)
             + (deck["Reaper"] > 0) * 2
             + (deck["Feed"] > 0)
+            + (deck["Self Repair"] > 0) * 2
         )
         return 2.6 + min(1.3, sustain * 0.45) - (0.6 if "Regal Pillow" in owned else 0.0)
     if relic == "Fusion Hammer":
@@ -734,17 +1002,28 @@ def boss_relic_score(state, option):
             bonus += 0.35
         return 3.4 + bonus
     if relic == "Sozu":
-        penalty = 1.0 if (owned & {"White Beast Statue", "Potion Belt", "Toy Ornithopter", "Sacred Bark"}) else 0.0
+        penalty = 1.0 if (owned & {"White Beast Statue", "Potion Belt", "Toy Ornithopter", "Sacred Bark"} or deck["Alchemize"] > 0) else 0.0
         return 2.2 - penalty
     if relic == "Ectoplasm":
         penalty = 0.9 if (owned & {"Membership Card", "Maw Bank", "Golden Idol", "The Courier"}) else 0.0
         return (2.9 if act <= 1 else 2.2) - penalty
     if relic == "Philosopher's Stone":
-        # Extra enemy strength hurts badly against Byrds / Book of Stabbing / Heart without Disarm.
-        return 3.1 if deck["Disarm"] > 0 or deck["Flame Barrier"] > 0 else 2.4
+        # Extra enemy strength hurts badly against Byrds / Book of Stabbing / Heart without weak/disarm/frost.
+        mitigation = deck["Disarm"] > 0 or deck["Flame Barrier"] > 0 or deck["PiercingWail"] > 0 or deck["Malaise"] > 0 or deck["Glacier"] > 0
+        return 3.1 if mitigation else 2.4
     if relic == "Pandora's Box":
         basics = sum(copies for cid, copies in deck.items() if cid.startswith(("Strike_", "Defend_")))
         return 1.2 + min(2.4, basics * 0.3)
+    if relic == "Empty Cage":
+        return 2.9 if state.get("class") == "WATCHER" else 2.0
+    if relic == "WristBlade":
+        return 3.2 if has_shiv_engine(deck, owned) else 1.5
+    if relic == "HoveringKite":
+        return 3.3 if has_discard_engine(deck, owned) else 1.7
+    if relic == "Inserter":
+        return 3.6 if deck["Consume"] > 0 else (2.7 if has_orb_focus(deck, owned) else 2.1)
+    if relic == "VioletLotus":
+        return 3.5 if has_stance_engine(deck, owned) else 2.5
     if relic == "Busted Crown":
         return 0.4 if act == 1 else 1.8
     if relic == "SlaversCollar":
@@ -806,6 +1085,8 @@ def _fight_sustain(relics, deck):
         heal += 2.0
     if deck["Reaper"] > 0 and has_strength_scaling(deck, relics):
         heal += 10.0
+    if deck["Self Repair"] > 0:
+        heal += min(14.0, 7.0 * deck["Self Repair"])
     return heal
 
 

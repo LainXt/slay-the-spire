@@ -5,6 +5,14 @@ from run_strategy import (
     deck_counts, has_exhaust_engine, has_strength_scaling, relic_ids, role_counts,
 )
 
+SILENT_POISON = {"Deadly Poison", "Bouncing Flask", "Noxious Fumes", "Poisoned Stab", "Corpse Explosion", "Crippling Poison", "Envenom", "Catalyst"}
+SILENT_SHIV = {"Blade Dance", "Cloak And Dagger", "Infinite Blades", "Storm of Steel", "Accuracy"}
+SILENT_DISCARD = {"Acrobatics", "Calculated Gamble", "Prepared", "Dagger Throw", "Tools of the Trade", "Survivor", "Concentrate", "Reflex", "Tactician", "Eviscerate", "Sneaky Strike"}
+DEFECT_FOCUS = {"Defragment", "Biased Cognition", "Consume", "Loop", "Capacitor", "DataDisk", "GoldPlatedCables", "Runic Capacitor", "Inserter"}
+DEFECT_ORBS = {"Glacier", "Coolheaded", "Chill", "Ball Lightning", "Cold Snap", "Doom and Gloom", "Electrodynamics", "Rainbow", "Darkness", "Tempest", "Chaos"}
+WATCHER_STANCE = {"Eruption", "Tantrum", "Vigilance", "FearNoEvil", "InnerPeace", "EmptyFist", "EmptyBody", "EmptyMind", "Meditate", "Indignation", "Crescendo", "Tranquility", "Rushdown", "Adaptation", "MentalFortress", "FlurryOfBlows"}
+WATCHER_SCRY = {"CutThroughFate", "ThirdEye", "Foresight", "Nirvana", "Weave", "JustLucky"}
+
 
 def context_from_state(state):
     """Extract pre-choice deck, relic, and boss context from a live state snapshot."""
@@ -36,6 +44,53 @@ def choice_features(task, token, character, floor, hp_ratio=1, deck_context=None
     deck = deck_context.get("deck") if deck_context else None
     relics = deck_context.get("relics", set()) if deck_context else set()
     act_boss = deck_context.get("act_boss") if deck_context else None
+
+    if task == "boss_relics":
+        rid = token.removeprefix("relic:")
+        act_tag = "act1" if floor <= 20 else "act2"
+        features = {
+            f"relic/{rid}": 1,
+            f"relic/{rid}/{character}": 1,
+            f"relic/{rid}/{act_tag}": 1,
+        }
+        if rid in ENERGY_RELICS:
+            features[f"boss_energy/{act_tag}"] = 1
+            if 3 + sum(1 for r in ENERGY_RELICS if r in relics) == 3:
+                features["boss_energy/from3"] = 1
+        if deck:
+            basics = sum(copies for cid, copies in deck.items() if cid.startswith(("Strike_", "Defend_")))
+            if rid == "Pandora's Box" and basics >= 6:
+                features["relic/pandora/high_basics"] = 1
+            if (rid == "Runic Pyramid" and "Snecko Eye" in relics) or (rid == "Snecko Eye" and "Runic Pyramid" in relics):
+                features["relic/trap/snecko_pyramid"] = 1
+            if rid == "Coffee Dripper" and (
+                bool(relics & {"Burning Blood", "Black Blood", "Meat on the Bone", "Eternal Feather", "Meal Ticket"})
+                or deck.get("Self Repair", 0) > 0
+                or deck.get("Reaper", 0) > 0
+                or deck.get("Feed", 0) > 0
+            ):
+                features["relic/coffee/has_sustain"] = 1
+            if rid == "Fusion Hammer" and (deck.get("Apotheosis", 0) > 0 or deck.get("LessonLearned", 0) > 0):
+                features["relic/fusion/has_upgrade_source"] = 1
+            if rid == "Cursed Key" and "Omamori" in relics:
+                features["relic/cursed_key/omamori"] = 1
+            if rid == "Velvet Choker" and (
+                deck.get("Corruption", 0) > 0
+                or "Dead Branch" in relics
+                or sum(deck.get(c, 0) for c in ("Blade Dance", "Adrenaline", "Calculated Gamble", "Claw", "FlurryOfBlows", "Anger", "Dropkick")) >= 2
+            ):
+                features["relic/choker/anti_spam"] = 1
+            if rid == "HoveringKite" and sum(deck.get(c, 0) for c in SILENT_DISCARD) >= 2:
+                features["relic/kite/has_discard"] = 1
+            if rid == "WristBlade" and sum(deck.get(c, 0) for c in SILENT_SHIV) >= 1:
+                features["relic/wristblade/has_shiv"] = 1
+            if rid == "Inserter" and deck.get("Consume", 0) > 0:
+                features["relic/inserter/has_consume"] = 1
+            if rid == "VioletLotus" and sum(deck.get(c, 0) for c in WATCHER_STANCE) >= 3:
+                features["relic/lotus/has_stance"] = 1
+            if rid == "Mark of Pain" and (deck.get("Evolve", 0) > 0 or deck.get("Second Wind", 0) > 0 or "Medical Kit" in relics):
+                features["relic/mark_of_pain/clearable"] = 1
+        return features
 
     if token == "skip":
         features = {"skip": 1, f"skip/{stage}": 1, f"skip/{character}": 1}
@@ -79,6 +134,23 @@ def choice_features(task, token, character, floor, hp_ratio=1, deck_context=None
             features["syn/exhaust"] = 1
         if has_strength_scaling(deck, relics) and base in MULTI_HIT_ATTACKS:
             features["syn/strength_multi"] = 1
+        if character == "THE_SILENT":
+            if sum(deck.get(c, 0) for c in SILENT_POISON) >= 1 and base in SILENT_POISON:
+                features["syn/silent_poison"] = 1
+            if sum(deck.get(c, 0) for c in SILENT_SHIV) >= 1 and base in (SILENT_SHIV | {"After Image", "Finisher", "Envenom"}):
+                features["syn/silent_shiv"] = 1
+            if sum(deck.get(c, 0) for c in SILENT_DISCARD) >= 2 and base in SILENT_DISCARD:
+                features["syn/silent_discard"] = 1
+        elif character == "DEFECT":
+            if (sum(deck.get(c, 0) for c in DEFECT_FOCUS) >= 1 or bool(relics & DEFECT_FOCUS)) and base in (DEFECT_ORBS | DEFECT_FOCUS):
+                features["syn/defect_orb_focus"] = 1
+            if sum(deck.get(c, 0) for c in ("Claw", "All For One", "FTL", "Beam Cell", "Go for the Eyes", "Turbo")) >= 2 and base in {"Claw", "All For One", "Hologram", "Rebound", "Scrape"}:
+                features["syn/defect_zero_cost"] = 1
+        elif character == "WATCHER":
+            if sum(deck.get(c, 0) for c in WATCHER_STANCE) >= 3 and base in WATCHER_STANCE:
+                features["syn/watcher_stance"] = 1
+            if sum(deck.get(c, 0) for c in WATCHER_SCRY) >= 1 and base in WATCHER_SCRY:
+                features["syn/watcher_scry"] = 1
         if "Snecko Eye" in relics:
             features["relic/snecko"] = 1
         if 3 + sum(1 for r in ENERGY_RELICS if r in relics) >= 4:
@@ -92,6 +164,36 @@ def choice_features(task, token, character, floor, hp_ratio=1, deck_context=None
 
 def linear_score(weights, features):
     return sum(weights.get(feature, 0) * value for feature, value in features.items())
+
+
+def boss_relic_prior(state, options, model, weight=1.0):
+    """Centered softmax prior over offered boss relics when `a20_heart` includes `boss_relics`."""
+    if not model or state.get("ascension_level") != 20 or "boss_relics" not in model:
+        return {}
+    relics_offered = state.get("screen_state", {}).get("relics", [])
+    tokens = {}
+    for option in options:
+        if option["action"] == "choose" and 0 <= option["index"] < len(relics_offered):
+            rid = relics_offered[option["index"]].get("id")
+            if rid:
+                tokens[option["token"]] = f"relic:{rid}"
+    if len(tokens) < 2:
+        return {}
+    deck_ctx = context_from_state(state)
+    floor = state.get("floor", 17)
+    raw = {
+        opt_token: linear_score(
+            model["boss_relics"],
+            choice_features("boss_relics", feat_token, state["class"], floor, deck_context=deck_ctx),
+        )
+        for opt_token, feat_token in tokens.items()
+    }
+    top = max(raw.values())
+    import math
+    masses = {token: math.exp(value - top) for token, value in raw.items()}
+    total = sum(masses.values())
+    mean = 1 / len(masses)
+    return {token: weight * (mass / total - mean) for token, mass in masses.items()}
 
 
 def trained_choice(state, options, model):

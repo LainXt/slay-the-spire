@@ -1,7 +1,8 @@
-"""Fit and evaluate lightweight policies on public A20 Heart-winning run records."""
+"""Filter and fit lightweight multi-character policies on A20 Heart-winning run records."""
 
 import argparse
 from collections import Counter, defaultdict
+import gzip
 import hashlib
 import json
 from itertools import chain
@@ -21,6 +22,8 @@ STARTER_DECKS = {
     "WATCHER": {"Strike_P": 4, "Defend_P": 4, "Eruption": 1, "Vigilance": 1},
 }
 
+VALID_CHARACTERS = frozenset(STARTER_DECKS)
+
 
 def base_card_id(card):
     return card.partition("+")[0]
@@ -30,6 +33,56 @@ def reward_token(card):
     if card in {"SKIP", "Singing Bowl", "SingingBowl"}:
         return "skip"
     return "card:" + card
+
+
+def filter_reason(
+    run,
+    *,
+    strict_quality=False,
+    min_playtime=300,
+    max_playtime=86400,
+    min_timestamp=None,
+    allow_seeded=False,
+    no_mods=False,
+    characters=None,
+):
+    """Return None if `run` is a qualifying A20 Heart victory, else a short rejection reason."""
+    if not isinstance(run, dict):
+        return "not_dict"
+    character = run.get("character_chosen")
+    if character not in VALID_CHARACTERS:
+        return "invalid_character"
+    if characters and character not in characters:
+        return "character_filtered"
+    if run.get("ascension_level") != 20:
+        return "not_a20"
+    if run.get("victory") is not True:
+        return "not_victory"
+    if any(run.get(k) for k in ("is_daily", "is_trial", "is_endless")):
+        return "special_mode"
+    if run.get("seed_played") is None:
+        return "missing_seed"
+    fights = run.get("damage_taken") or []
+    if not fights or fights[-1].get("enemies") != "The Heart":
+        return "not_heart"
+    if strict_quality:
+        if not allow_seeded and run.get("chose_seed") is True:
+            return "seeded"
+        if run.get("is_prod") is False:
+            return "not_prod"
+        if no_mods and run.get("mods"):
+            return "modded"
+        playtime = run.get("playtime")
+        if isinstance(playtime, (int, float)):
+            if min_playtime and playtime < min_playtime:
+                return "playtime_too_short"
+            if max_playtime and playtime > max_playtime:
+                return "playtime_too_long"
+    if min_timestamp is not None:
+        ts = run.get("timestamp")
+        if not isinstance(ts, (int, float)) or ts < min_timestamp:
+            return "too_old"
+    return None
 
 
 def reconstruct_state_at_floor(run, floor):
@@ -73,10 +126,10 @@ def reconstruct_state_at_floor(run, floor):
 
     deck = Counter({k: v for k, v in deck.items() if v > 0})
     relics = set(neow.get("relicsObtained") or ())
-    relics.update(r["key"] for r in (run.get("relics_obtained") or ()) if int(r.get("floor", 999)) < floor)
+    relics.update(r["key"] for r in (run.get("relics_obtained") or ()) if isinstance(r, dict) and r.get("key") and int(r.get("floor", 999)) < floor)
     relics.update(
         r.get("picked") for f, r in zip((17, 34), run.get("boss_relics") or ())
-        if f < floor and r.get("picked")
+        if isinstance(r, dict) and f < floor and r.get("picked")
     )
 
     act_boss = None
@@ -90,8 +143,10 @@ def reconstruct_state_at_floor(run, floor):
 
 def samples(run):
     character = run["character_chosen"]
-    rooms = run["path_per_floor"]
-    for choice in run["card_choices"]:
+    rooms = run.get("path_per_floor") or []
+    for choice in run.get("card_choices") or ():
+        if "floor" not in choice or "picked" not in choice or "not_picked" not in choice:
+            continue
         floor = int(choice["floor"])
         if not 0 < floor <= len(rooms) or rooms[floor - 1] not in {"B", "M", "E"}:
             continue
@@ -102,53 +157,110 @@ def samples(run):
             yield "cards", chosen, {t: choice_features("cards", t, character, floor, deck_context=ctx) for t in tokens}
 
     ruby = False
-    for choice in sorted(run["campfire_choices"], key=lambda c: c["floor"]):
+    hp_curve = run.get("current_hp_per_floor") or []
+    max_hp_curve = run.get("max_hp_per_floor") or []
+    for choice in sorted(run.get("campfire_choices") or (), key=lambda c: c.get("floor", 0)):
+        if "floor" not in choice or "key" not in choice:
+            continue
         floor = int(choice["floor"])
         chosen = choice["key"].lower()
         tokens = {"smith", "rest"} if ruby else {"smith", "rest", "recall"}
         ruby |= chosen == "recall"
-        if not 2 <= floor <= len(run["current_hp_per_floor"]) or chosen not in tokens:
+        if not 2 <= floor <= min(len(hp_curve), len(max_hp_curve)) or chosen not in tokens:
             continue
         ctx = reconstruct_state_at_floor(run, floor)
         if ctx["relics"] & {"Coffee Dripper", "Fusion Hammer", "Eternal Feather", "Shovel", "Peace Pipe", "Girya",
                             "Mark of the Bloom"}:
             continue
-        hp = run["current_hp_per_floor"][floor - 2] / max(1, run["max_hp_per_floor"][floor - 2])
+        hp = hp_curve[floor - 2] / max(1, max_hp_curve[floor - 2])
         yield "camp", chosen, {t: choice_features("camp", t, character, floor, hp, deck_context=ctx) for t in sorted(tokens)}
+
+    for floor, boss_offer in zip((17, 34), run.get("boss_relics") or ()):
+        if not isinstance(boss_offer, dict):
+            continue
+        picked = boss_offer.get("picked")
+        not_picked = boss_offer.get("not_picked") or []
+        if not picked or picked in {"SKIP", "skip"}:
+            continue
+        chosen = f"relic:{picked}"
+        tokens = sorted({chosen, *(f"relic:{r}" for r in not_picked if r)})
+        if len(tokens) > 1:
+            ctx = reconstruct_state_at_floor(run, floor)
+            yield "boss_relics", chosen, {t: choice_features("boss_relics", t, character, floor, deck_context=ctx) for t in tokens}
 
 
 def fit(rows, epochs=30):
     weights = defaultdict(float)
     rng = random.Random(20)
-    rows = list(rows)
+    normalized = []
+    for row in rows:
+        if len(row) == 3:
+            normalized.append(row)
+        else:
+            normalized.append((row[0], row[1], 1.0))
     for epoch in range(epochs):
-        rng.shuffle(rows)
+        rng.shuffle(normalized)
         rate = .08 / math.sqrt(epoch + 1)
-        for chosen, options in rows:
+        for chosen, options, sample_weight in normalized:
             scores = {t: linear_score(weights, features) for t, features in options.items()}
             top = max(scores.values())
             masses = {t: math.exp(s - top) for t, s in scores.items()}
             total = sum(masses.values())
+            step = rate * sample_weight
             for token, features in options.items():
                 error = (token == chosen) - masses[token] / total
                 for feature, value in features.items():
-                    weights[feature] += rate * error * value
+                    weights[feature] += step * error * value
         for feature in weights:
             weights[feature] *= .995
     return {key: round(value, 6) for key, value in sorted(weights.items())}
 
 
-def winning_episodes(runs):
+def winning_episodes(runs, *, sample_weight=1.0, **filter_kwargs):
     episodes = {}
     for run in runs:
-        fights = run.get("damage_taken") or []
-        if (run.get("ascension_level") == 20 and run.get("victory") is True and fights
-                and fights[-1]["enemies"] == "The Heart" and not any(run.get(k) for k in
-                    ("is_daily", "is_trial", "is_endless")) and run.get("seed_played") is not None):
+        if filter_reason(run, **filter_kwargs) is None:
             identity = str(run["seed_played"]), run["character_chosen"]
             if identity not in episodes:
-                episodes[identity] = list(samples(run))
+                episodes[identity] = [(*row, sample_weight) for row in samples(run)]
     return episodes
+
+
+def export_filtered_runs(runs, out_path, *, max_runs=None, **filter_kwargs):
+    """Stream raw run records, deduplicate qualifying A20H victories, and write compact JSONL(.gz)."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    seen = set()
+    kept_chars = Counter()
+    rejected = Counter()
+    scanned = 0
+    duplicates = 0
+    is_gz = out_path.name.lower().endswith(".gz")
+    opener = (lambda p: gzip.open(p, "wt", encoding="utf-8")) if is_gz else (lambda p: p.open("w", encoding="utf-8"))
+    with opener(out_path) as handle:
+        for run in runs:
+            scanned += 1
+            reason = filter_reason(run, **filter_kwargs)
+            if reason is not None:
+                rejected[reason] += 1
+                continue
+            identity = str(run["seed_played"]), run["character_chosen"]
+            if identity in seen:
+                duplicates += 1
+                continue
+            seen.add(identity)
+            kept_chars[run["character_chosen"]] += 1
+            handle.write(json.dumps(run, ensure_ascii=False, separators=(",", ":")) + "\n")
+            if max_runs is not None and len(seen) >= max_runs:
+                break
+    return {
+        "scanned": scanned,
+        "kept": len(seen),
+        "duplicates": duplicates,
+        "characters": dict(sorted(kept_chars.items())),
+        "rejected": dict(sorted(rejected.items())),
+        "out": str(out_path),
+    }
 
 
 def held_out_seeds(seeds):
@@ -156,52 +268,92 @@ def held_out_seeds(seeds):
     return set(ordered[:len(ordered) // 5])
 
 
-def train(runs, extra_runs=(), reference=None):
-    episodes = winning_episodes(runs)
+def train(runs, extra_runs=(), reference=None, *, priority_runs=(), priority_weight=3.0, **filter_kwargs):
+    episodes = winning_episodes(runs, sample_weight=1.0, **filter_kwargs)
     original_seeds = {seed for seed, _ in episodes}
     if len(original_seeds) < 5:
         raise ValueError("Need at least five separate A20 Heart-winning seeds.")
     held = held_out_seeds(original_seeds)
-    for identity, rows in winning_episodes(extra_runs).items():
+    for identity, rows in winning_episodes(extra_runs, sample_weight=1.0, **filter_kwargs).items():
         episodes.setdefault(identity, rows)
+    for identity, rows in winning_episodes(priority_runs, sample_weight=priority_weight, **filter_kwargs).items():
+        # Priority curated runs override generic duplicates so modern NoSL runs take precedence.
+        episodes[identity] = rows
     extra_seeds = {seed for seed, _ in episodes} - original_seeds
     held.update(held_out_seeds(extra_seeds))
-    model = {"version": 1, "source": "MaT1g3R/Slay-the-Spire-data public run history",
-             "sl_status": "not documented per run; sample contains NoSL unknown",
+    model = {"version": 2, "source": "public A20 Heart run history",
+             "sl_status": "not documented per run unless curated priority source",
              "target": "ascension 20, final recorded enemy The Heart, victory",
              "episodes": len(episodes), "held_out_seeds": len(held), "test_seed_ids": sorted(held),
              "characters": dict(Counter(c for _, c in episodes)), "evaluation": {}}
-    for task in ("camp", "cards"):
+    for task in ("camp", "cards", "boss_relics"):
         training, test = [], []
         for (seed, _), rows in episodes.items():
-            (test if seed in held else training).extend((t, opts) for name, t, opts in rows if name == task)
+            target = test if seed in held else training
+            target.extend((t, opts, w) for name, t, opts, w in rows if name == task)
         if not test or not training:
+            if task == "boss_relics":
+                continue
             raise ValueError(f"No train/test examples for {task}")
         weights = fit(training)
-        hits = sum(max(opts, key=lambda t: linear_score(weights, opts[t])) == chosen for chosen, opts in test)
-        picked = Counter(chosen for chosen, _ in training)
-        offered = Counter(t for _, opts in training for t in opts)
-        baseline = sum(max(opts, key=lambda t: (picked[t]+1)/(offered[t]+2)) == chosen for chosen, opts in test)
+        hits = sum(max(opts, key=lambda t: linear_score(weights, opts[t])) == chosen for chosen, opts, _ in test)
+        picked = Counter(chosen for chosen, _, _ in training)
+        offered = Counter(t for _, opts, _ in training for t in opts)
+        baseline = sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in test)
         model["evaluation"][task] = {"train": len(training), "test": len(test), "correct": hits,
                                      "pick_rate_correct": baseline}
-        if reference is not None:
+        if reference is not None and task in reference:
             model["evaluation"][task]["reference_correct"] = sum(
                 max(opts, key=lambda t: linear_score(reference[task], opts[t])) == chosen
-                for chosen, opts in test)
+                for chosen, opts, _ in test)
         model[task] = weights
     return model
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--history", type=Path, action="append", required=True)
+    parser.add_argument("--history", type=Path, action="append", required=True,
+                        help="Run-history file, directory, ZIP, .gz, or .tar.gz (supports Mega Crit telemetry dumps).")
     parser.add_argument("--extra-history", type=Path, action="append", default=[],
                         help="Additional sources. Keep the original seeds in their existing split.")
+    parser.add_argument("--priority-history", type=Path, action="append", default=[],
+                        help="Curated high-winrate v2.2 NoSL run history weighted higher during fitting.")
+    parser.add_argument("--priority-weight", type=float, default=3.0,
+                        help="Training sample weight multiplier for --priority-history runs (default: 3.0).")
+    parser.add_argument("--strict-quality", action="store_true",
+                        help="Reject seeded runs, non-prod runs, and implausible playtime (<min-playtime).")
+    parser.add_argument("--min-playtime", type=int, default=300,
+                        help="Minimum run playtime in seconds under --strict-quality (default: 300).")
+    parser.add_argument("--min-timestamp", type=int, default=None,
+                        help="Only keep runs with Unix timestamp >= this value (e.g., 1593561600 for 2020-07-01+).")
+    parser.add_argument("--no-mods", action="store_true",
+                        help="Under --strict-quality, reject runs with non-empty mods list.")
+    parser.add_argument("--export-filtered", type=Path,
+                        help="Stream and save deduplicated qualifying A20H runs to .jsonl or .jsonl.gz and exit.")
+    parser.add_argument("--max-runs", type=int, default=None,
+                        help="Optional cap on exported runs when using --export-filtered.")
     parser.add_argument("--reference", type=Path, help="Score previous weights on the same held-out decisions.")
     parser.add_argument("--out", type=Path, default=DEFAULT_POLICY_DIR / "heart.json")
     args = parser.parse_args()
-    reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
-    model = train(chain.from_iterable(map(history_records, args.history)),
-                  chain.from_iterable(map(history_records, args.extra_history)), reference)
-    write_model(args.out, model)
-    print(model["episodes"], model["characters"], model["evaluation"])
+    filter_kwargs = {
+        "strict_quality": args.strict_quality,
+        "min_playtime": args.min_playtime,
+        "min_timestamp": args.min_timestamp,
+        "no_mods": args.no_mods,
+    }
+    if args.export_filtered:
+        all_sources = chain.from_iterable(map(history_records, (*args.history, *args.extra_history, *args.priority_history)))
+        summary = export_filtered_runs(all_sources, args.export_filtered, max_runs=args.max_runs, **filter_kwargs)
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+    else:
+        reference = json.loads(args.reference.read_text(encoding="utf-8")) if args.reference else None
+        model = train(
+            chain.from_iterable(map(history_records, args.history)),
+            chain.from_iterable(map(history_records, args.extra_history)),
+            reference,
+            priority_runs=chain.from_iterable(map(history_records, args.priority_history)),
+            priority_weight=args.priority_weight,
+            **filter_kwargs,
+        )
+        write_model(args.out, model)
+        print(model["episodes"], model["characters"], model["evaluation"])

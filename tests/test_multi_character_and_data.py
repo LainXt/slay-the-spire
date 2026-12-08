@@ -1,0 +1,282 @@
+import gzip
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+import agent
+from heart_policy import boss_relic_prior, choice_features
+from local_policy import choose_action
+from run_strategy import boss_relic_score, card_value, grid_score
+from train_heart import export_filtered_runs, filter_reason, train
+from train_policy import history_records
+
+
+def _make_run(seed, character="IRONCLAD", *, ascension=20, victory=True, heart=True,
+              picked_card="Shrug It Off", not_picked=("Wild Strike", "Clash"),
+              boss_picked="Runic Pyramid", boss_not_picked=("Tiny House", "Busted Crown"),
+              camp_key="SMITH", playtime=2400, timestamp=1600000000, chose_seed=False):
+    fights = [{"floor": 16, "enemies": "Slime Boss", "damage": 10}]
+    if heart:
+        fights.append({"floor": 56, "enemies": "The Heart", "damage": 20})
+    return {
+        "seed_played": str(seed),
+        "character_chosen": character,
+        "ascension_level": ascension,
+        "victory": victory,
+        "is_daily": False,
+        "is_trial": False,
+        "is_endless": False,
+        "is_prod": True,
+        "chose_seed": chose_seed,
+        "playtime": playtime,
+        "timestamp": timestamp,
+        "path_per_floor": ["M", "M", "M", "M", "M", "R"] + ["M"] * 50,
+        "current_hp_per_floor": [75] * 56,
+        "max_hp_per_floor": [80] * 56,
+        "damage_taken": fights,
+        "card_choices": [
+            {"floor": 1, "picked": picked_card, "not_picked": list(not_picked)},
+            {"floor": 2, "picked": "SKIP", "not_picked": ["Wild Strike", "Clash"]},
+        ],
+        "campfire_choices": [
+            {"floor": 6, "key": camp_key},
+        ],
+        "boss_relics": [
+            {"picked": boss_picked, "not_picked": list(boss_not_picked)},
+        ],
+        "relics_obtained": [],
+        "event_choices": [],
+    }
+
+
+def _state(character, deck_cards, relics=(), *, act=2, floor=20, screen_type="CARD_REWARD",
+           act_boss="The Champ", screen_state=None, keys=None):
+    return {
+        "ready_for_command": True,
+        "in_game": True,
+        "class": character,
+        "act": act,
+        "floor": floor,
+        "ascension_level": 20,
+        "current_hp": 60,
+        "max_hp": 70,
+        "gold": 200,
+        "act_boss": act_boss,
+        "screen_type": screen_type,
+        "screen_state": screen_state or {},
+        "relics": [{"id": r, "name": r} for r in relics],
+        "potions": [{"id": "Potion Slot", "name": "Potion Slot"}],
+        "keys": keys or {"emerald": True, "ruby": True, "sapphire": True},
+        "decision": {
+            "area": "deckbuilding" if screen_type == "CARD_REWARD" else "event",
+            "context": {
+                "deck": {
+                    "cards": [
+                        c if isinstance(c, dict) else {"id": c, "copies": 1, "cost": 1, "type": "SKILL"}
+                        for c in deck_cards
+                    ]
+                }
+            },
+        },
+    }
+
+
+class MultiCharacterDataPipelineTest(unittest.TestCase):
+    def test_history_records_streams_megacrit_gz_and_tar_gz(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run1 = _make_run("SEED-A", "THE_SILENT")
+            run2 = _make_run("SEED-B", "DEFECT")
+            # Mega Crit telemetry envelope inside .json.gz
+            gz_path = root / "batch1.json.gz"
+            with gzip.open(gz_path, "wt", encoding="utf-8") as handle:
+                json.dump([{"event": run1, "time_received": 1600000001}], handle)
+            # Mega Crit JSONL inside .tar.gz with one bad line
+            tar_path = root / "batch2.tar.gz"
+            payload = (json.dumps({"event": run2}) + "\n{bad json\n").encode("utf-8")
+            with tarfile.open(tar_path, "w:gz") as archive:
+                info = tarfile.TarInfo(name="runs/chunk.jsonl")
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+
+            records = list(history_records(root))
+            seeds = {(r["seed_played"], r["character_chosen"]) for r in records}
+            self.assertEqual(seeds, {("SEED-A", "THE_SILENT"), ("SEED-B", "DEFECT")})
+
+    def test_export_filtered_runs_enforces_strict_a20_heart_quality(self):
+        raw_runs = [
+            _make_run("OK-1", "IRONCLAD"),
+            _make_run("OK-1", "IRONCLAD"),  # duplicate
+            _make_run("OK-2", "THE_SILENT"),
+            _make_run("LOW-ASC", "DEFECT", ascension=15),
+            _make_run("NO-HEART", "WATCHER", heart=False),
+            _make_run("SEEDED", "DEFECT", chose_seed=True),
+            _make_run("FAST", "WATCHER", playtime=45),
+            _make_run("OLD", "IRONCLAD", timestamp=1500000000),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "filtered.jsonl.gz"
+            summary = export_filtered_runs(
+                raw_runs, out, strict_quality=True, min_playtime=300, min_timestamp=1590000000,
+            )
+            self.assertEqual(summary["kept"], 2)
+            self.assertEqual(summary["duplicates"], 1)
+            self.assertEqual(summary["characters"], {"IRONCLAD": 1, "THE_SILENT": 1})
+            self.assertEqual(summary["rejected"]["not_a20"], 1)
+            self.assertEqual(summary["rejected"]["not_heart"], 1)
+            self.assertEqual(summary["rejected"]["seeded"], 1)
+            self.assertEqual(summary["rejected"]["playtime_too_short"], 1)
+            self.assertEqual(summary["rejected"]["too_old"], 1)
+            reloaded = list(history_records(out))
+            self.assertEqual(len(reloaded), 2)
+
+    def test_train_includes_boss_relics_and_priority_weighting(self):
+        chars = ("IRONCLAD", "THE_SILENT", "DEFECT", "WATCHER")
+        base_runs = [
+            _make_run(f"BASE-{i}", chars[i % 4], boss_picked="Runic Pyramid", boss_not_picked=("Tiny House", "Busted Crown"))
+            for i in range(12)
+        ]
+        priority_runs = [
+            _make_run(f"PRO-{i}", chars[i % 4], boss_picked="Coffee Dripper", boss_not_picked=("Tiny House", "Busted Crown"))
+            for i in range(8)
+        ]
+        model = train(base_runs, priority_runs=priority_runs, priority_weight=3.0)
+        self.assertEqual(model["episodes"], 20)
+        self.assertIn("boss_relics", model)
+        self.assertIn("boss_relics", model["evaluation"])
+        self.assertEqual(set(model["characters"]), set(chars))
+
+        # Verify boss_relic_prior integrates cleanly into choose_action on BOSS_REWARD.
+        state = _state(
+            "DEFECT",
+            ["Strike_B", "Defend_B", "Zap", "Dualcast"],
+            screen_type="BOSS_REWARD",
+            floor=17,
+            screen_state={
+                "relics": [
+                    {"id": "Tiny House", "name": "Tiny House"},
+                    {"id": "Coffee Dripper", "name": "Coffee Dripper"},
+                ]
+            },
+        )
+        state["actions"] = [
+            {"action": "choose", "index": 0, "label": "Tiny House"},
+            {"action": "choose", "index": 1, "label": "Coffee Dripper"},
+            {"action": "skip", "label": "Skip"},
+        ]
+        priors = boss_relic_prior(
+            state,
+            [
+                {"action": "choose", "index": 0, "token": "choose:tiny house"},
+                {"action": "choose", "index": 1, "token": "choose:coffee dripper"},
+            ],
+            model,
+        )
+        self.assertGreater(priors["choose:coffee dripper"], priors["choose:tiny house"])
+        action, source = choose_action(state, {"a20_heart": model})
+        self.assertEqual(source, "rules")
+        self.assertEqual(action["index"], 1)
+
+    def test_silent_defect_and_watcher_strategy_synergies(self):
+        # Silent: Catalyst requires poison; Alchemize penalized under Sozu; HoveringKite boosted by discard.
+        silent_no_poison = _state("THE_SILENT", ["Strike_G", "Defend_G", "Neutralize", "Survivor"])
+        silent_poison = _state("THE_SILENT", ["Strike_G", "Defend_G", "Deadly Poison", "Noxious Fumes"])
+        self.assertLess(card_value(silent_no_poison, {"id": "Catalyst", "cost": 1, "type": "SKILL"}), 0)
+        self.assertGreater(card_value(silent_poison, {"id": "Catalyst", "cost": 1, "type": "SKILL"}), 1.0)
+
+        silent_sozu = _state("THE_SILENT", ["Strike_G", "Defend_G", "Acrobatics", "Calculated Gamble"], relics=("Sozu",))
+        silent_clean = _state("THE_SILENT", ["Strike_G", "Defend_G", "Acrobatics", "Calculated Gamble"])
+        self.assertLess(
+            card_value(silent_sozu, {"id": "Alchemize", "cost": 1, "type": "SKILL"}),
+            card_value(silent_clean, {"id": "Alchemize", "cost": 1, "type": "SKILL"}) - 1.5,
+        )
+        kite_state = _state(
+            "THE_SILENT",
+            ["Acrobatics", "Calculated Gamble", "Prepared"],
+            screen_type="BOSS_REWARD",
+            screen_state={"relics": [{"id": "HoveringKite", "name": "Hovering Kite"}]},
+        )
+        self.assertGreater(boss_relic_score(kite_state, {"action": "choose", "index": 0}), 3.0)
+
+        # Defect: Biased Cognition boosted by Core Surge / Orange Pellets; Hyperbeam penalized in frost+focus deck.
+        defect_orb = _state(
+            "DEFECT",
+            ["Defragment", "Glacier", "Coolheaded", "Cold Snap", "Core Surge"],
+            relics=("Orange Pellets",),
+            act=2,
+        )
+        self.assertGreater(card_value(defect_orb, {"id": "Biased Cognition", "cost": 1, "type": "POWER"}), 4.0)
+        self.assertLess(card_value(defect_orb, {"id": "Hyperbeam", "cost": 2, "type": "ATTACK"}), 0.5)
+
+        # Watcher: Eruption top Act 1 upgrade; MentalFortress boosted by stances; Velvet Choker avoided.
+        watcher = _state(
+            "WATCHER",
+            ["Eruption", "Vigilance", "Tantrum", "FearNoEvil"],
+            act=1,
+            floor=6,
+            screen_type="GRID",
+            screen_state={
+                "for_upgrade": True,
+                "cards": [
+                    {"id": "Strike_P", "rarity": "BASIC", "upgrades": 0},
+                    {"id": "Eruption", "rarity": "BASIC", "upgrades": 0},
+                ],
+            },
+        )
+        self.assertGreater(
+            grid_score(watcher, {"action": "choose", "index": 1}),
+            grid_score(watcher, {"action": "choose", "index": 0}) + 5.0,
+        )
+        self.assertGreater(card_value(watcher, {"id": "MentalFortress", "cost": 1, "type": "POWER"}), 2.0)
+        choker_state = _state(
+            "WATCHER",
+            ["Eruption", "Vigilance", "Tantrum", "InnerPeace"],
+            screen_type="BOSS_REWARD",
+            screen_state={"relics": [{"id": "Velvet Choker", "name": "Velvet Choker"}, {"id": "VioletLotus", "name": "Violet Lotus"}]},
+        )
+        self.assertGreater(
+            boss_relic_score(choker_state, {"action": "choose", "index": 1}),
+            boss_relic_score(choker_state, {"action": "choose", "index": 0}) + 2.0,
+        )
+
+    def test_play_command_routes_four_characters(self):
+        with patch.object(agent, "play_apotheosis", return_value=0) as apoth:
+            self.assertEqual(agent.play_command(["--character", "ironclad", "--advise"]), 0)
+            apoth.assert_called_once_with(["--advise"])
+
+        with patch.object(agent, "play_apotheosis", return_value=0) as apoth:
+            self.assertEqual(agent.play_command(["-c", "铁甲", "--act1"]), 0)
+            apoth.assert_called_once_with(["--act1"])
+
+        with patch.object(agent, "play_local_character", return_value=0) as local:
+            self.assertEqual(agent.play_command(["--character=silent", "--seed", "ABC"]), 0)
+            local.assert_called_once_with("THE_SILENT", ["--seed", "ABC"])
+
+        with patch.object(agent, "play_local_character", return_value=0) as local:
+            self.assertEqual(agent.play_command(["--character", "机器人"]), 0)
+            local.assert_called_once_with("DEFECT", [])
+
+        with patch.object(agent, "play_local_character", return_value=0) as local:
+            self.assertEqual(agent.play_command(["--character", "watcher"]), 0)
+            local.assert_called_once_with("WATCHER", [])
+
+    def test_play_local_character_auto_starts_from_main_menu(self):
+        fake_client = MagicMock()
+        fake_client.get_state.return_value = {"in_game": False, "can_start": True}
+        with patch.object(agent, "Client", return_value=fake_client), \
+             patch.object(agent, "EngineCombat"), \
+             patch.object(agent, "load_policies", return_value={}), \
+             patch.object(agent, "load_expert", return_value=((), "nosl")), \
+             patch.object(agent, "autoplay", return_value={"steps": 12, "floor": 56, "victory": True}) as auto:
+            code = agent.play_local_character("DEFECT", ["--ascension", "20", "--seed", "TEST123"])
+        self.assertEqual(code, 0)
+        fake_client.start.assert_called_once_with("DEFECT", ascension=20, seed="TEST123")
+        auto.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

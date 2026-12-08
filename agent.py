@@ -451,6 +451,53 @@ def make_mcp(client):
     return server
 
 
+CHARACTER_ALIASES = {
+    "ironclad": "IRONCLAD",
+    "ic": "IRONCLAD",
+    "铁甲": "IRONCLAD",
+    "铁甲战士": "IRONCLAD",
+    "silent": "THE_SILENT",
+    "the_silent": "THE_SILENT",
+    "猎手": "THE_SILENT",
+    "静默猎手": "THE_SILENT",
+    "defect": "DEFECT",
+    "机器人": "DEFECT",
+    "故障机器人": "DEFECT",
+    "watcher": "WATCHER",
+    "观者": "WATCHER",
+}
+
+
+def normalize_character(name):
+    key = name.strip().casefold().replace("-", "_").replace(" ", "_")
+    if key not in CHARACTER_ALIASES:
+        supported = ", ".join(("ironclad", "silent", "defect", "watcher"))
+        raise SystemExit(f"Unsupported character '{name}'. Choose one of: {supported}.")
+    return CHARACTER_ALIASES[key]
+
+
+def extract_character_option(options):
+    """Extract optional --character/-c from `agent.py play` args while preserving passthrough flags."""
+    character = None
+    remaining = []
+    i = 0
+    while i < len(options):
+        token = options[i]
+        if token in {"--character", "-c"}:
+            if i + 1 >= len(options):
+                raise SystemExit("--character requires a value (ironclad, silent, defect, watcher).")
+            character = normalize_character(options[i + 1])
+            i += 2
+            continue
+        if token.startswith("--character="):
+            character = normalize_character(token.split("=", 1)[1])
+            i += 1
+            continue
+        remaining.append(token)
+        i += 1
+    return character, remaining
+
+
 def play_apotheosis(options):
     install = os.environ.get("APOTHEOSIS_HOME")
     if not install:
@@ -470,14 +517,80 @@ def play_apotheosis(options):
             return 130
 
 
+def play_local_character(character, options):
+    """Play Silent, Defect, or Watcher via local sts1-engine-solver + 4-character policy."""
+    parser = argparse.ArgumentParser(
+        prog=f"agent.py play --character {character.lower()}",
+        description="Play Silent, Defect, or Watcher using the in-game sts1-engine-solver and 4-character local policy.",
+    )
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--engine-port", type=int, default=DEFAULT_ENGINE_PORT)
+    parser.add_argument("--ascension", type=int, default=20)
+    parser.add_argument("--seed", default=None)
+    parser.add_argument("--policy-dir", type=Path, default=DEFAULT_POLICY_DIR)
+    default_heart = DEFAULT_POLICY_DIR / "heart-expanded.json"
+    parser.add_argument("--heart", type=Path, default=default_heart if default_heart.is_file() else None)
+    parser.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl")
+    parser.add_argument("--combat-timeout", type=float, default=180)
+    parser.add_argument("--max-actions", type=int, default=1000)
+    parser.add_argument("--stop-on-reward", action="store_true")
+    parser.add_argument("--record", type=Path, default=None)
+    args = parser.parse_args(options)
+
+    client = Client(args.port)
+    engine = EngineCombat(args.engine_port, args.combat_timeout)
+    try:
+        state = client.get_state()
+        if not state.get("in_game"):
+            if state.get("can_start"):
+                print(f"Starting {character} A{args.ascension}" + (f" (seed {args.seed})" if args.seed else "") + "...")
+                client.start(character, ascension=args.ascension, seed=args.seed)
+            else:
+                raise SystemExit("Game is not in a run and main menu is not ready to start. Open Slay the Spire to the main menu first.")
+        elif state.get("class") and state["class"] != character:
+            raise SystemExit(
+                f"Active run is {state['class']}, not {character}. "
+                f"Finish/abandon the current run or run with --character {state['class'].lower()}."
+            )
+        result = autoplay(
+            client,
+            load_policies(args.policy_dir, args.heart),
+            args.max_actions,
+            args.stop_on_reward,
+            load_expert(args.policy_dir, args.expert_mode),
+            engine,
+            trace=args.record,
+        )
+    except KeyboardInterrupt:
+        print("Autoplay stopped.", file=sys.stderr)
+        return 130
+    except (ClientError, EngineError, OSError, ValueError) as error:
+        print(
+            f"{error}\n"
+            f"Tip: {character} uses the local ModTheSpire bridge (port {args.port}) and "
+            f"STS1 Engine Solver + Companion (port {args.engine_port}). Launch Modded Slay the Spire first.",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+def play_command(options):
+    character, remaining = extract_character_option(options)
+    if character is None or character == "IRONCLAD":
+        return play_apotheosis(remaining)
+    return play_local_character(character, remaining)
+
+
 def main():
     if len(sys.argv) == 1 or sys.argv[1] == "play":
-        sys.exit(play_apotheosis(sys.argv[2:]))
+        sys.exit(play_command(sys.argv[2:]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--record", type=Path, help="Record successful explicit act calls as demonstrations.")
     commands = parser.add_subparsers(dest="command", required=True)
-    play = commands.add_parser("play", help="Start Apotheosis (default). Use play --help for game options.")
+    play = commands.add_parser("play", help="Start a run (Ironclad via Apotheosis; Silent/Defect/Watcher via local engine + policy).")
     commands.add_parser("health", help="Check that the local game bridge is running.")
     state = commands.add_parser("state", help="Read and print game state.")
     state.add_argument("--full", action="store_true")
