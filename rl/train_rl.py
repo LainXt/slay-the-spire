@@ -7,6 +7,7 @@ so the decision pipeline matches live `agent.py autoplay` identically.
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
+import math
 import multiprocessing as mp
 import os
 from pathlib import Path
@@ -268,6 +269,9 @@ def main():
     parser.add_argument("--eval-every", type=int, default=5)
     parser.add_argument("--compare-only", action="store_true", help="Only compare rules baseline vs --resume checkpoint on eval seeds.")
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--ppo-lr", type=float, default=None, help="Optional separate initial learning rate for PPO updates (cosine decayed to 10%%).")
+    parser.add_argument("--target-kl", type=float, default=0.025, help="Early-stop PPO epochs when approx KL exceeds this threshold (<=0 disables).")
+    parser.add_argument("--seed-offset", type=int, default=1, help="Starting training seed for PPO rollouts.")
     parser.add_argument("--d-model", type=int, default=128)
     parser.add_argument("--heart", type=Path, default=DEFAULT_POLICY_DIR / "heart-expanded.json")
     parser.add_argument("--resume", type=Path, help="Optional checkpoint to resume from or compare.")
@@ -337,9 +341,15 @@ def main():
         else:
             best_score = -1.0
 
-        train_seed = 1
+        train_seed = args.seed_offset
+        ppo_base_lr = args.ppo_lr if args.ppo_lr is not None else args.lr
+        target_kl = args.target_kl if args.target_kl and args.target_kl > 0 else None
         for update in range(1, args.ppo_updates + 1):
             t0 = perf_counter()
+            progress = (update - 1) / max(1, args.ppo_updates)
+            cur_lr = ppo_base_lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+            for group in optimizer.param_groups:
+                group["lr"] = cur_lr
             transitions = []
             ep_floors = []
             ep_wins = 0
@@ -370,8 +380,8 @@ def main():
                     ep_floors.append(floor)
                     ep_wins += int(win)
 
-            ent_coef = max(0.005, 0.025 * (1.0 - update / max(1, args.ppo_updates)))
-            stats = ppo_update(model, optimizer, transitions, ent_coef=ent_coef, device=device, seed=update)
+            ent_coef = max(0.004, 0.02 * (1.0 - update / max(1, args.ppo_updates)))
+            stats = ppo_update(model, optimizer, transitions, ent_coef=ent_coef, target_kl=target_kl, device=device, seed=update)
             elapsed = round(perf_counter() - t0, 1)
             mean_fl = round(sum(ep_floors) / max(1, len(ep_floors)), 1)
             print(

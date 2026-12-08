@@ -73,6 +73,7 @@ def ppo_update(
     epochs=4,
     batch_size=64,
     max_grad_norm=0.5,
+    target_kl=None,
     device="cpu",
     seed=0,
 ):
@@ -104,9 +105,12 @@ def ppo_update(
 
     pi_loss_sum = vf_loss_sum = ent_sum = kl_sum = 0.0
     updates = 0
+    stop_early = False
 
     for _ in range(epochs):
         rng.shuffle(indices)
+        epoch_kl_sum = 0.0
+        epoch_batches = 0
         for start in range(0, len(indices), batch_size):
             mb = indices[start:start + batch_size]
             batch = collate_batch([transitions[i]["encoded"] for i in mb], device=device)
@@ -140,12 +144,20 @@ def ppo_update(
             optimizer.step()
 
             with torch.no_grad():
-                approx_kl = float((old_lp_t[mb_idx] - new_lp).mean().item())
+                log_ratio = new_lp - old_lp_t[mb_idx]
+                approx_kl = float(((torch.exp(log_ratio) - 1.0) - log_ratio).mean().item())
             pi_loss_sum += float(policy_loss.item())
             vf_loss_sum += float(vf_loss.item())
             ent_sum += float(entropy.item())
             kl_sum += approx_kl
+            epoch_kl_sum += approx_kl
+            epoch_batches += 1
             updates += 1
+            if target_kl is not None and approx_kl > 1.5 * target_kl:
+                stop_early = True
+                break
+        if stop_early or (target_kl is not None and (epoch_kl_sum / max(1, epoch_batches)) > target_kl):
+            break
 
     denom = max(1, updates)
     return {
