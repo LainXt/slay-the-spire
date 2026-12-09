@@ -19,7 +19,7 @@ from local_policy import (
 from rl.encoder import encode_decision
 from rl.macro_sim import IroncladMacroEnv
 from rl.model import TORCH_AVAILABLE, OutOfCombatNet, require_torch
-from rl.policy import RL_SCREENS, RLPolicy, _is_eligible_option
+from rl.policy import RL_SCREENS, RLPolicy, _is_eligible_option, apply_policy_guardrails
 from rl.ppo import bc_update, ppo_update
 
 
@@ -40,6 +40,11 @@ class _RecordingRLPolicy(RLPolicy):
         eligible = [o for o in options if _is_eligible_option(state, o)]
         if len(eligible) < 2:
             return None
+        forced, eligible = apply_policy_guardrails(state, eligible)
+        if forced is not None:
+            return forced
+        if len(eligible) < 2:
+            return eligible[0] if eligible else None
         encoded = encode_decision(state, eligible, heart_model=heart_model)
         idx, log_prob, value = self.model.select_action(encoded, deterministic=False, device=self.device)
         if 0 <= idx < len(eligible):
@@ -330,8 +335,8 @@ def main():
 
         def _eval_score(ev):
             return (
-                ev["heart_win_rate"] * 150.0
-                + ev["act3_rate"] * 40.0
+                ev["heart_win_rate"] * 300.0
+                + ev["act3_rate"] * 60.0
                 + ev["act2_rate"] * 20.0
                 + ev["mean_floor"]
             )

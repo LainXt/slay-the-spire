@@ -90,7 +90,7 @@ class LightspeedIroncladEnv:
         self.ascension = ascension
         self.agent = sts.Agent()
         self.agent.simulation_count_base = max(50, int(mcts_sims))
-        self.agent.boss_simulation_multiplier = 2.5
+        self.agent.boss_simulation_multiplier = 4.0
         self.agent.print_logs = False
         self.gc = None
         self.combat_history = []
@@ -98,6 +98,7 @@ class LightspeedIroncladEnv:
         self._last_act = 1
         self._last_keys = 0
         self._last_relics = 1
+        self._last_deck_size = 10
         self._last_bits = {}
 
     def reset(self, seed=None):
@@ -109,10 +110,12 @@ class LightspeedIroncladEnv:
         self._last_act = 1
         self._last_keys = 0
         self._last_relics = 1
+        self._last_deck_size = 10
         self._last_bits = {}
         self._advance_to_decision()
         state = self._build_state()
         self._last_relics = len(state.get("relics", ()))
+        self._last_deck_size = sum(c.get("copies", 1) for c in ((state.get("decision") or {}).get("context", {}).get("deck") or {}).get("cards", ()))
         return state, self._is_done()
 
     def _is_done(self):
@@ -387,28 +390,40 @@ class LightspeedIroncladEnv:
         act = int(self.gc.act)
         keys_held = int(bool(self.gc.green_key)) + int(bool(self.gc.red_key)) + int(bool(self.gc.blue_key))
         relic_count = len(state.get("relics", ()))
+        deck_cards = ((state.get("decision") or {}).get("context", {}).get("deck") or {}).get("cards", ())
+        deck_size = sum(c.get("copies", 1) for c in deck_cards) if deck_cards else self._last_deck_size
+        has_corruption = any(c.get("id") == "Corruption" for c in deck_cards)
         done = self._is_done()
         victory = self.gc.outcome == sts.GameOutcome.PLAYER_VICTORY
         heart_victory = victory and floor >= 55
 
         floor_gain = max(0, floor - self._last_floor)
         relic_gain = max(0, relic_count - self._last_relics)
-        # Convex act-weighted floor reward + early/mid relic snowball credit; no per-floor HP bribe
-        # so PPO fights elites and builds Act 2/3/Heart scaling instead of overly passive Act 1 dodging.
+        # Convex act-weighted floor reward + early/mid relic snowball credit; gentle penalty for
+        # bloating beyond 30 cards in Act 2+ (unless Corruption) so decks stay tight for A20 Heart.
         floor_weight = {1: 0.04, 2: 0.09, 3: 0.14}.get(act, 0.22)
         reward = floor_weight * floor_gain
+        if act >= 2 and not has_corruption and deck_size > 30 and deck_size > self._last_deck_size:
+            reward -= 0.06 * (deck_size - max(30, self._last_deck_size))
         if relic_gain > 0 and act <= 2:
             reward += 0.12 * relic_gain
+        if self._last_floor < 51 <= floor:
+            # Defeated first A20 Act 3 boss
+            reward += 2.5
         if act > self._last_act:
             reward += {1: 1.2, 2: 3.0, 3: 6.0}.get(self._last_act, 3.0)
+        if self._last_floor < 56 <= floor:
+            # Defeated Act 4 Spire Shield & Spear, entering The Heart
+            reward += 4.0
         if keys_held > self._last_keys:
             reward += 0.5 * (keys_held - self._last_keys)
         if done:
-            reward += 18.0 if heart_victory else (5.0 if victory else -1.0)
+            reward += 30.0 if heart_victory else (5.0 if victory else -1.0)
         self._last_floor = floor
         self._last_act = act
         self._last_keys = keys_held
         self._last_relics = relic_count
+        self._last_deck_size = deck_size
         return state, reward, done, self._info()
 
     def _info(self):

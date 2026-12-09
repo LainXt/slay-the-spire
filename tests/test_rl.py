@@ -239,3 +239,62 @@ class RouteARLTest(TestCase):
             self.assertEqual(meta["test"], True)
             idx, _, _ = loaded.select_action(data[0][0], deterministic=True)
             self.assertTrue(0 <= idx < len(data[0][0]["cand_ent_ids"]))
+
+    def test_rl_policy_guardrails_smith_boss_trap_and_act4_potion(self):
+        from rl.policy import apply_policy_guardrails
+
+        # 1) Healthy campfire filters out wasteful rest and forces smith when only rest+smith exist.
+        rest_state = {
+            "screen_type": "REST",
+            "floor": 10,
+            "current_hp": 60,
+            "max_hp": 80,
+            "relics": [],
+        }
+        rest_opts = [
+            {"action": "choose", "index": 0, "token": "choose:rest"},
+            {"action": "choose", "index": 1, "token": "choose:smith"},
+        ]
+        forced, _ = apply_policy_guardrails(rest_state, rest_opts)
+        self.assertEqual(forced["token"], "choose:smith")
+
+        # 2) Boss relic trap filters out Snecko+Pyramid and Act 1 Busted Crown.
+        boss_state = {
+            "screen_type": "BOSS_REWARD",
+            "act": 1,
+            "relics": [{"id": "Snecko Eye"}],
+            "screen_state": {
+                "relics": [
+                    {"id": "Runic Pyramid", "name": "Runic Pyramid"},
+                    {"id": "Busted Crown", "name": "Busted Crown"},
+                    {"id": "Cursed Key", "name": "Cursed Key"},
+                ]
+            },
+            "decision": {"context": {"deck": {"cards": []}}},
+        }
+        boss_opts = [
+            {"action": "choose", "index": 0, "token": "choose:runic pyramid"},
+            {"action": "choose", "index": 1, "token": "choose:busted crown"},
+            {"action": "choose", "index": 2, "token": "choose:cursed key"},
+        ]
+        forced_boss, _ = apply_policy_guardrails(boss_state, boss_opts)
+        self.assertEqual(forced_boss["index"], 2)
+
+        # 3) Act 4 shop buys high-value Heart potion when a slot is open and gold suffices.
+        a4_shop = {
+            "screen_type": "SHOP_SCREEN",
+            "act": 4,
+            "floor": 54,
+            "gold": 120,
+            "relics": [],
+            "potions": [{"id": "Potion Slot", "name": "Potion Slot"}],
+            "screen_state": {
+                "potions": [{"id": "FairyPotion", "name": "Fairy in a Bottle", "price": 100}],
+            },
+        }
+        shop_opts = [
+            {"action": "choose", "index": 0, "token": "choose:fairy in a bottle"},
+            {"action": "leave", "token": "leave"},
+        ]
+        forced_pot, _ = apply_policy_guardrails(a4_shop, shop_opts)
+        self.assertEqual(forced_pot["index"], 0)
