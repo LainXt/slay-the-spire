@@ -97,6 +97,7 @@ class LightspeedIroncladEnv:
         self._last_floor = 0
         self._last_act = 1
         self._last_keys = 0
+        self._last_relics = 1
         self._last_bits = {}
 
     def reset(self, seed=None):
@@ -107,9 +108,12 @@ class LightspeedIroncladEnv:
         self._last_floor = 0
         self._last_act = 1
         self._last_keys = 0
+        self._last_relics = 1
         self._last_bits = {}
         self._advance_to_decision()
-        return self._build_state(), self._is_done()
+        state = self._build_state()
+        self._last_relics = len(state.get("relics", ()))
+        return state, self._is_done()
 
     def _is_done(self):
         return self.gc.outcome != sts.GameOutcome.UNDECIDED
@@ -378,26 +382,34 @@ class LightspeedIroncladEnv:
         self.gc.rl_execute_action(bits)
         self._advance_to_decision()
 
+        state = self._build_state()
         floor = int(self.gc.floor_num)
         act = int(self.gc.act)
         keys_held = int(bool(self.gc.green_key)) + int(bool(self.gc.red_key)) + int(bool(self.gc.blue_key))
+        relic_count = len(state.get("relics", ()))
         done = self._is_done()
         victory = self.gc.outcome == sts.GameOutcome.PLAYER_VICTORY
         heart_victory = victory and floor >= 55
 
         floor_gain = max(0, floor - self._last_floor)
-        hp_ratio = max(0.0, float(self.gc.cur_hp) / max(1, int(self.gc.max_hp)))
-        reward = 0.05 * floor_gain + (0.03 * hp_ratio if floor_gain > 0 else 0.0)
+        relic_gain = max(0, relic_count - self._last_relics)
+        # Convex act-weighted floor reward + early/mid relic snowball credit; no per-floor HP bribe
+        # so PPO fights elites and builds Act 2/3/Heart scaling instead of overly passive Act 1 dodging.
+        floor_weight = {1: 0.04, 2: 0.09, 3: 0.14}.get(act, 0.22)
+        reward = floor_weight * floor_gain
+        if relic_gain > 0 and act <= 2:
+            reward += 0.12 * relic_gain
         if act > self._last_act:
-            reward += float(self._last_act)
+            reward += {1: 1.2, 2: 3.0, 3: 6.0}.get(self._last_act, 3.0)
         if keys_held > self._last_keys:
-            reward += 0.4 * (keys_held - self._last_keys)
+            reward += 0.5 * (keys_held - self._last_keys)
         if done:
-            reward += 10.0 if heart_victory else (4.0 if victory else -1.0)
+            reward += 18.0 if heart_victory else (5.0 if victory else -1.0)
         self._last_floor = floor
         self._last_act = act
         self._last_keys = keys_held
-        return self._build_state(), reward, done, self._info()
+        self._last_relics = relic_count
+        return state, reward, done, self._info()
 
     def _info(self):
         victory = self.gc.outcome == sts.GameOutcome.PLAYER_VICTORY

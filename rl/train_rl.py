@@ -328,6 +328,14 @@ def main():
 
         _append_log(log_path, {"stage": "rules_baseline", "eval": rules_ev})
 
+        def _eval_score(ev):
+            return (
+                ev["heart_win_rate"] * 150.0
+                + ev["act3_rate"] * 40.0
+                + ev["act2_rate"] * 20.0
+                + ev["mean_floor"]
+            )
+
         if args.bc_episodes > 0:
             t0 = perf_counter()
             bc_data = collect_bc_dataset(args.env, args.bc_episodes, args.ascension, heart_path, args.mcts_sims, executor=executor)
@@ -337,7 +345,12 @@ def main():
             print(f"BC warm-start ({len(bc_data)} decisions, {dt}s): {bc_stats} | eval={ev}", flush=True)
             _append_log(log_path, {"stage": "bc", "decisions": len(bc_data), "seconds": dt, "bc": bc_stats, "eval": ev})
             model.save_checkpoint(args.out, meta={"stage": "bc", "env": args.env, "eval": ev, "rules_baseline": rules_ev})
-            best_score = ev["heart_win_rate"] * 100.0 + ev["mean_floor"]
+            best_score = _eval_score(ev)
+        elif args.resume and args.resume.exists():
+            resume_ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
+            print(f"RESUME BASELINE: {json.dumps(resume_ev)}", flush=True)
+            _append_log(log_path, {"stage": "resume_baseline", "eval": resume_ev})
+            best_score = _eval_score(resume_ev)
         else:
             best_score = -1.0
 
@@ -381,7 +394,7 @@ def main():
                     ep_wins += int(win)
 
             ent_coef = max(0.004, 0.02 * (1.0 - update / max(1, args.ppo_updates)))
-            stats = ppo_update(model, optimizer, transitions, ent_coef=ent_coef, target_kl=target_kl, device=device, seed=update)
+            stats = ppo_update(model, optimizer, transitions, gamma=0.998, ent_coef=ent_coef, target_kl=target_kl, device=device, seed=update)
             elapsed = round(perf_counter() - t0, 1)
             mean_fl = round(sum(ep_floors) / max(1, len(ep_floors)), 1)
             print(
@@ -394,7 +407,7 @@ def main():
 
             if update % args.eval_every == 0 or update == args.ppo_updates:
                 ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
-                score = ev["heart_win_rate"] * 100.0 + ev["mean_floor"]
+                score = _eval_score(ev)
                 print(f"  EVAL ({args.eval_seeds} seeds): {json.dumps(ev)} (vs rules floor={rules_ev['mean_floor']})", flush=True)
                 _append_log(log_path, {"stage": "eval", "update": update, "eval": ev})
                 model.save_checkpoint(latest_path, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev})
