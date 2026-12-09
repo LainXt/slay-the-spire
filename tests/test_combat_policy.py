@@ -179,6 +179,120 @@ class CombatPolicyTest(TestCase):
         self.assertTrue(esc)
         self.assertIn("lethal_incoming", reason)
 
+    def test_sl_minimum_hp_loss_blocks_before_non_lethal_chip_strike(self):
+        state = _combat_state(
+            floor=3,
+            act=1,
+            hp=70,
+            max_hp=80,
+            energy=3,
+            hand=[
+                {"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True},
+                {"id": "Defend_R", "type": "SKILL", "cost": 1, "is_playable": True, "has_target": False},
+            ],
+            monsters=[
+                {"id": "JawWorm", "current_hp": 42, "block": 0, "intent": "ATTACK", "move_adjusted_damage": 11, "move_hits": 1},
+            ],
+        )
+        choice, _ = choose_combat_action(state)
+        self.assertEqual(choice["action"], "play_card")
+        self.assertEqual(choice["index"], 1)  # Defend_R to minimize HP loss
+
+    def test_sl_conserves_potions_when_hp_loss_is_low_and_uses_on_lethal_or_heart(self):
+        # Healthy Act 1 Elite with GhostInAJar + CultistPotion and Defend covering incoming: must NOT burn potions!
+        healthy_elite = _combat_state(
+            floor=7,
+            act=1,
+            room_type="MonsterRoomElite",
+            hp=72,
+            max_hp=80,
+            energy=3,
+            hand=[
+                {"id": "Defend_R", "type": "SKILL", "cost": 1, "is_playable": True, "has_target": False},
+                {"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True},
+            ],
+            potions=[
+                {"id": "CultistPotion", "can_use": True, "requires_target": False},
+                {"id": "GhostInAJar", "can_use": True, "requires_target": False},
+            ],
+            monsters=[
+                {"id": "Lagavulin", "current_hp": 110, "block": 0, "intent": "BUFF", "move_adjusted_damage": -1, "move_hits": 0},
+            ],
+        )
+        choice, _ = choose_combat_action(healthy_elite)
+        self.assertNotEqual(choice["action"], "use_potion")
+
+        # Lethal unblockable incoming: MUST drink defensive potion to survive!
+        lethal_state = _combat_state(
+            floor=12,
+            act=1,
+            hp=10,
+            max_hp=80,
+            energy=1,
+            hand=[{"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True}],
+            potions=[{"id": "Block Potion", "can_use": True, "requires_target": False}],
+            monsters=[
+                {"id": "SlaverBlue", "current_hp": 45, "block": 0, "intent": "ATTACK", "move_adjusted_damage": 18, "move_hits": 1},
+            ],
+        )
+        choice_l, _ = choose_combat_action(lethal_state)
+        self.assertEqual(choice_l["action"], "use_potion")
+
+        # Against The Heart: potions have zero residual value, drink freely!
+        heart_state = _combat_state(
+            floor=56,
+            act=4,
+            room_type="MonsterRoomBoss",
+            hp=75,
+            max_hp=80,
+            energy=3,
+            hand=[{"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True}],
+            potions=[{"id": "CultistPotion", "can_use": True, "requires_target": False}],
+            monsters=[
+                {"id": "CorruptHeart", "current_hp": 800, "block": 0, "intent": "BUFF", "move_adjusted_damage": -1, "move_hits": 0},
+            ],
+        )
+        choice_h, _ = choose_combat_action(heart_state)
+        self.assertEqual(choice_h["action"], "use_potion")
+
+    def test_sl_escalation_triggers_when_hand_cannot_prevent_heavy_hp_loss(self):
+        # 16 incoming with zero block cards in hand -> escalate to solver to look for better line!
+        unblockable = _combat_state(
+            floor=5,
+            act=1,
+            hp=65,
+            max_hp=80,
+            energy=3,
+            hand=[
+                {"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True},
+                {"id": "Strike_R", "type": "ATTACK", "cost": 1, "is_playable": True, "has_target": True},
+            ],
+            monsters=[
+                {"id": "Looter", "current_hp": 45, "block": 0, "intent": "ATTACK", "move_adjusted_damage": 16, "move_hits": 1},
+            ],
+        )
+        esc, reason = should_escalate_to_solver(unblockable)
+        self.assertTrue(esc)
+        self.assertIn("unblockable_hp_loss", reason)
+
+        # Same 16 incoming, but 3 Defends in hand cover 15 (only 1 unblockable) -> stay fast & local!
+        blockable = _combat_state(
+            floor=5,
+            act=1,
+            hp=65,
+            max_hp=80,
+            energy=3,
+            hand=[
+                {"id": "Defend_R", "type": "SKILL", "cost": 1, "is_playable": True, "has_target": False},
+                {"id": "Defend_R", "type": "SKILL", "cost": 1, "is_playable": True, "has_target": False},
+                {"id": "Defend_R", "type": "SKILL", "cost": 1, "is_playable": True, "has_target": False},
+            ],
+            monsters=[
+                {"id": "Looter", "current_hp": 45, "block": 0, "intent": "ATTACK", "move_adjusted_damage": 16, "move_hits": 1},
+            ],
+        )
+        self.assertEqual(should_escalate_to_solver(blockable), (False, None))
+
 
 class HybridAutoplayTest(TestCase):
     def test_hybrid_handles_easy_fight_locally_without_engine(self):

@@ -129,6 +129,9 @@ class RLPolicy:
         self.meta = meta or {}
 
     def choose(self, state, options, heart_model=None, deterministic=True):
+        trained_char = self.meta.get("character")
+        if trained_char and state.get("class") and state["class"] != trained_char:
+            return None
         if state.get("screen_type") not in RL_SCREENS:
             return None
         eligible = [o for o in options if _is_eligible_option(state, o)]

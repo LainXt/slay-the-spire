@@ -105,9 +105,16 @@ if TORCH_AVAILABLE:
     class OutOfCombatNet(nn.Module):
         """Unified Entity-Attention Candidate Scorer + Value Network for all out-of-combat screens."""
 
-        def __init__(self, d_model=128, emb_dim=32, n_heads=4, dropout=0.0):
+        def __init__(self, d_model=128, emb_dim=32, n_heads=4, dropout=0.0, global_dim=GLOBAL_DIM):
             super().__init__()
-            self.config = {"d_model": d_model, "emb_dim": emb_dim, "n_heads": n_heads, "dropout": dropout}
+            self.global_dim = int(global_dim)
+            self.config = {
+                "d_model": d_model,
+                "emb_dim": emb_dim,
+                "n_heads": n_heads,
+                "dropout": dropout,
+                "global_dim": self.global_dim,
+            }
             self.entity_emb = nn.Embedding(VOCAB_SIZE, emb_dim, padding_idx=0)
             self.screen_emb = nn.Embedding(NUM_SCREENS, 16)
             self.kind_emb = nn.Embedding(NUM_ACTION_KINDS, 16)
@@ -131,7 +138,7 @@ if TORCH_AVAILABLE:
             self.relic_pool = AttentionPool(d_model // 2)
 
             # Global + Deck + Relic state trunk
-            trunk_in = GLOBAL_DIM + 16 + (d_model // 2) + (d_model // 2)
+            trunk_in = self.global_dim + 16 + (d_model // 2) + (d_model // 2)
             self.state_trunk = nn.Sequential(
                 nn.Linear(trunk_in, d_model),
                 nn.LayerNorm(d_model),
@@ -188,8 +195,14 @@ if TORCH_AVAILABLE:
             r_h = self.relic_proj(self.entity_emb(batch["relic_ids"]))
             relic_vec = self.relic_pool(r_h, batch["relic_mask"])
 
-            # Fuse state
-            state_emb = self.state_trunk(torch.cat([batch["global"], scr_e, deck_vec, relic_vec], dim=-1))
+            # Fuse state (backward-compatible slice/pad for legacy 36-dim Ironclad checkpoints)
+            glob = batch["global"]
+            if glob.shape[-1] > self.global_dim:
+                glob = glob[..., :self.global_dim]
+            elif glob.shape[-1] < self.global_dim:
+                pad = torch.zeros((*glob.shape[:-1], self.global_dim - glob.shape[-1]), dtype=glob.dtype, device=glob.device)
+                glob = torch.cat([glob, pad], dim=-1)
+            state_emb = self.state_trunk(torch.cat([glob, scr_e, deck_vec, relic_vec], dim=-1))
             values = self.value_head(state_emb).squeeze(-1)  # [B]
 
             # Encode candidates
@@ -235,7 +248,13 @@ if TORCH_AVAILABLE:
         @classmethod
         def load_checkpoint(cls, path, device="cpu"):
             payload = torch.load(Path(path), map_location=device, weights_only=False)
-            model = cls(**payload["config"]).to(device)
+            cfg = dict(payload["config"])
+            if "global_dim" not in cfg:
+                w0 = payload["state_dict"].get("state_trunk.0.weight")
+                if w0 is not None:
+                    d_model = int(cfg.get("d_model", 128))
+                    cfg["global_dim"] = int(w0.shape[1]) - 16 - d_model
+            model = cls(**cfg).to(device)
             model.load_state_dict(payload["state_dict"])
             model.eval()
             return model, payload.get("meta", {})

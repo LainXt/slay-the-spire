@@ -5,6 +5,7 @@ Shared identically between C++ `sts.BattleSession` training/eval and live Commun
 
 from pathlib import Path
 
+from canonical_ids import CHARACTER_ORDER, canonical_card_base
 from combat_policy import (
     _estimate_card_block,
     _estimate_card_damage,
@@ -28,9 +29,12 @@ except ImportError:
     TORCH_AVAILABLE = False
 
 
-COMBAT_GLOBAL_DIM = 36
-HAND_ITEM_DIM = 12
-MONSTER_ITEM_DIM = 14
+LEGACY_COMBAT_GLOBAL_DIM = 36
+LEGACY_HAND_ITEM_DIM = 12
+LEGACY_MONSTER_ITEM_DIM = 14
+COMBAT_GLOBAL_DIM = 56
+HAND_ITEM_DIM = 14
+MONSTER_ITEM_DIM = 18
 COMBAT_CAND_DIM = 16
 NUM_COMBAT_KINDS = 4  # 0=play_card, 1=use_potion, 2=end_turn, 3=select
 
@@ -87,12 +91,14 @@ def encode_combat_state(combat_or_state, flat_actions):
         floor = int(combat_or_state.get("floor", 1))
         act = int(combat_or_state.get("act", 1 if floor <= 17 else 2 if floor <= 34 else 3 if floor <= 51 else 4))
         is_boss = combat_or_state.get("room_type") == "MonsterRoomBoss" or floor in {16, 33, 50, 51, 56}
+        char = combat_or_state.get("class") or combat.get("class") or "IRONCLAD"
     else:
         combat = combat_or_state
         potions = combat.get("potions") or []
         floor = int(combat.get("floor", 1))
         act = 1 if floor <= 17 else 2 if floor <= 34 else 3 if floor <= 51 else 4
         is_boss = bool(combat.get("is_boss")) or floor in {16, 33, 50, 51, 56}
+        char = combat.get("class") or "IRONCLAD"
 
     player = combat.get("player") or {}
     hand = combat.get("hand") or []
@@ -113,6 +119,22 @@ def encode_combat_state(combat_or_state, flat_actions):
     has_corruption = float(_power_amount(player, "Corruption") > 0)
     has_barricade = float(_power_amount(player, "Barricade") > 0 or _power_amount(player, "Blur") > 0)
     num_potions = sum(1 for p in potions if p.get("id") not in {None, "", "Potion Slot"})
+
+    stance = str(player.get("stance") or "").casefold()
+    orbs = player.get("orbs") or ()
+    orb_slots = float(len(orbs)) if orbs else float(player.get("max_orbs", 0))
+    n_lightning = sum(1 for o in orbs if str(o.get("id", "")).casefold() == "lightning")
+    n_frost = sum(1 for o in orbs if str(o.get("id", "")).casefold() == "frost")
+    n_dark = sum(1 for o in orbs if str(o.get("id", "")).casefold() == "dark")
+    n_plasma = sum(1 for o in orbs if str(o.get("id", "")).casefold() == "plasma")
+    silent_setup = (
+        _power_amount(player, "After Image")
+        + _power_amount(player, "Accuracy")
+        + _power_amount(player, "Noxious Fumes")
+        + _power_amount(player, "Envenom")
+        + _power_amount(player, "Well Laid Plans")
+    )
+    silent_burst = _power_amount(player, "Burst") + _power_amount(player, "Phantasmal", "Double Damage")
 
     glob = [
         floor / 56.0,
@@ -151,13 +173,31 @@ def encode_combat_state(combat_or_state, flat_actions):
         1.0 if _power_amount(player, "Evolve") > 0 else 0.0,
         1.0 if _power_amount(player, "Double Tap") > 0 else 0.0,
         1.0 if _power_amount(player, "No Draw") > 0 else 0.0,
+        # 4-character extensions (indices 36..55; legacy 36-dim checkpoints cleanly slice [:36])
+        *(1.0 if char == c else 0.0 for c in CHARACTER_ORDER),
+        1.0 if stance == "wrath" else 0.0,
+        1.0 if stance == "calm" else 0.0,
+        1.0 if stance == "divinity" else 0.0,
+        1.0 if stance not in {"wrath", "calm", "divinity"} else 0.0,
+        min(float(_power_amount(player, "Mantra")), 10.0) / 10.0,
+        min(float(_power_amount(player, "MentalFortress", "Controlled")), 20.0) / 10.0,
+        min(float(_power_amount(player, "Adaptation")), 6.0) / 4.0,
+        min(float(_power_amount(player, "LikeWater")), 20.0) / 10.0,
+        _clip(_power_amount(player, "Focus") / 6.0, -2.0, 3.0),
+        min(orb_slots, 10.0) / 10.0,
+        min(float(n_lightning), 5.0) / 5.0,
+        min(float(n_frost), 5.0) / 5.0,
+        min(float(n_dark), 5.0) / 5.0,
+        min(float(n_plasma), 5.0) / 5.0,
+        min(float(silent_setup), 20.0) / 10.0,
+        min(float(silent_burst), 3.0) / 3.0,
     ]
 
     # Hand entities
     hand_ids = []
     hand_feats = []
     for c in hand[:10]:
-        cid = c.get("id", "unknown")
+        cid = canonical_card_base(c.get("id", "unknown"))
         ctype = str(c.get("type") or "")
         cost = max(0, int(c.get("cost", 1)))
         if c.get("free_to_play_once") or (has_corruption and ctype == "SKILL"):
@@ -178,6 +218,8 @@ def encode_combat_state(combat_or_state, flat_actions):
             min(est_dmg, 80.0) / 30.0,
             min(est_blk, 80.0) / 30.0,
             1.0 if cost == 0 else 0.0,
+            1.0 if (c.get("retains") or c.get("self_retain")) else 0.0,
+            1.0 if c.get("ethereal") else 0.0,
         ])
     if not hand_ids:
         hand_ids = [0]
@@ -209,6 +251,10 @@ def encode_combat_state(combat_or_state, flat_actions):
             min(float(_power_amount(m, "BeatOfDeath", "Beat of Death")), 5.0) / 3.0,
             min(float(_power_amount(m, "Invincible")), 300.0) / 200.0,
             1.0 if m.get("targetable", True) else 0.0,
+            min(float(_power_amount(m, "Poison")), 60.0) / 30.0,
+            min(float(_power_amount(m, "Lockon", "Lock-On")), 5.0) / 5.0,
+            min(float(_power_amount(m, "BlockReturnPower", "BlockReturn")), 10.0) / 5.0,
+            1.0 if _power_amount(m, "CorpseExplosionPower", "CorpseExplosion") > 0 else 0.0,
         ])
     if not mon_ids:
         mon_ids = [0]
@@ -367,27 +413,36 @@ if TORCH_AVAILABLE:
     class CombatNet(nn.Module):
         """Fast Entity-Attention Candidate Scorer + Value Network for solver-free in-combat play."""
 
-        def __init__(self, d_model=128, emb_dim=32):
+        def __init__(self, d_model=128, emb_dim=32, global_dim=COMBAT_GLOBAL_DIM, hand_dim=HAND_ITEM_DIM, mon_dim=MONSTER_ITEM_DIM):
             super().__init__()
-            self.config = {"d_model": d_model, "emb_dim": emb_dim}
+            self.global_dim = int(global_dim)
+            self.hand_dim = int(hand_dim)
+            self.mon_dim = int(mon_dim)
+            self.config = {
+                "d_model": d_model,
+                "emb_dim": emb_dim,
+                "global_dim": self.global_dim,
+                "hand_dim": self.hand_dim,
+                "mon_dim": self.mon_dim,
+            }
             self.entity_emb = nn.Embedding(VOCAB_SIZE, emb_dim, padding_idx=0)
             self.kind_emb = nn.Embedding(NUM_COMBAT_KINDS, 16)
 
             self.hand_proj = nn.Sequential(
-                nn.Linear(emb_dim + HAND_ITEM_DIM, d_model // 2),
+                nn.Linear(emb_dim + self.hand_dim, d_model // 2),
                 nn.LayerNorm(d_model // 2),
                 nn.SiLU(),
             )
             self.hand_pool = AttentionPool(d_model // 2)
 
             self.mon_proj = nn.Sequential(
-                nn.Linear(emb_dim + MONSTER_ITEM_DIM, d_model // 2),
+                nn.Linear(emb_dim + self.mon_dim, d_model // 2),
                 nn.LayerNorm(d_model // 2),
                 nn.SiLU(),
             )
             self.mon_pool = AttentionPool(d_model // 2)
 
-            trunk_in = COMBAT_GLOBAL_DIM + (d_model // 2) + (d_model // 2)
+            trunk_in = self.global_dim + (d_model // 2) + (d_model // 2)
             self.state_trunk = nn.Sequential(
                 nn.Linear(trunk_in, d_model),
                 nn.LayerNorm(d_model),
@@ -421,14 +476,17 @@ if TORCH_AVAILABLE:
         def forward(self, batch):
             bsz, max_cand = batch["cand_ent"].shape
             h_e = self.entity_emb(batch["hand_ids"])
-            h_h = self.hand_proj(torch.cat([h_e, batch["hand_feats"]], dim=-1))
+            h_f = batch["hand_feats"][..., :self.hand_dim]
+            h_h = self.hand_proj(torch.cat([h_e, h_f], dim=-1))
             hand_vec = self.hand_pool(h_h, batch["hand_mask"])
 
             m_e = self.entity_emb(batch["mon_ids"])
-            m_h = self.mon_proj(torch.cat([m_e, batch["mon_feats"]], dim=-1))
+            m_f = batch["mon_feats"][..., :self.mon_dim]
+            m_h = self.mon_proj(torch.cat([m_e, m_f], dim=-1))
             mon_vec = self.mon_pool(m_h, batch["mon_mask"])
 
-            state_emb = self.state_trunk(torch.cat([batch["global"], hand_vec, mon_vec], dim=-1))
+            glob = batch["global"][..., :self.global_dim]
+            state_emb = self.state_trunk(torch.cat([glob, hand_vec, mon_vec], dim=-1))
             values = self.value_head(state_emb).squeeze(-1)
 
             c_ent = self.entity_emb(batch["cand_ent"])
@@ -469,7 +527,11 @@ if TORCH_AVAILABLE:
         @classmethod
         def load_checkpoint(cls, path, device="cpu"):
             payload = torch.load(Path(path), map_location=device, weights_only=False)
-            model = cls(**payload["config"]).to(device)
+            cfg = dict(payload["config"])
+            cfg.setdefault("global_dim", LEGACY_COMBAT_GLOBAL_DIM)
+            cfg.setdefault("hand_dim", LEGACY_HAND_ITEM_DIM)
+            cfg.setdefault("mon_dim", LEGACY_MONSTER_ITEM_DIM)
+            model = cls(**cfg).to(device)
             model.load_state_dict(payload["state_dict"])
             model.eval()
             return model, payload.get("meta", {})

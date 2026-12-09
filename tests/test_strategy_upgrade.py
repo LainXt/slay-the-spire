@@ -155,7 +155,7 @@ class StrategyUpgradeTest(TestCase):
 
         feats = choice_features("cards", "card:Feel No Pain", "IRONCLAD", 5, deck_context=ctx)
         self.assertEqual(feats["syn/exhaust"], 1)
-        self.assertEqual(feats["fills/block"], 1)
+        self.assertEqual(feats["fills/IRONCLAD/block"], 1)
         self.assertEqual(feats["boss/Slime Boss/block"], 1)
 
     def test_autoplay_records_combat_history_into_next_decision_context(self):

@@ -803,18 +803,20 @@ def play_local_character(character, options):
     parser.add_argument("--engine-port", type=int, default=DEFAULT_ENGINE_PORT)
     parser.add_argument("--combat-backend", choices=("hybrid", "local", "engine"), default="hybrid",
                         help="Combat backend: 'hybrid' uses local AI first and escalates complex/boss/lethal fights to solver (default); 'local' is pure solver-free; 'engine' always uses solver.")
-    default_combat_model = DEFAULT_POLICY_DIR / "rl_combat_ironclad.pt"
+    char_stem = {"IRONCLAD": "ironclad", "THE_SILENT": "silent", "DEFECT": "defect", "WATCHER": "watcher"}.get(character, character.lower())
+    default_combat_model = DEFAULT_POLICY_DIR / f"rl_combat_{char_stem}.pt"
     parser.add_argument("--combat-model", type=Path,
-                        default=default_combat_model if (character == "IRONCLAD" and default_combat_model.is_file()) else None,
+                        default=default_combat_model if default_combat_model.is_file() else None,
                         help="Optional trained neural CombatNet checkpoint for local combat.")
     parser.add_argument("--ascension", type=int, default=20)
     parser.add_argument("--seed", default=None)
     parser.add_argument("--policy-dir", type=Path, default=DEFAULT_POLICY_DIR)
     default_heart = DEFAULT_POLICY_DIR / "heart-expanded.json"
     parser.add_argument("--heart", type=Path, default=default_heart if default_heart.is_file() else None)
-    default_rl = DEFAULT_POLICY_DIR / "rl_ironclad_a20.pt"
+    default_rl = DEFAULT_POLICY_DIR / ("rl_ironclad_a20.pt" if character == "IRONCLAD" else f"rl_ooc_{char_stem}.pt")
     parser.add_argument("--rl-model", type=Path,
-                        default=default_rl if (character == "IRONCLAD" and default_rl.is_file()) else None)
+                        default=default_rl if (character == "IRONCLAD" and default_rl.is_file()) else None,
+                        help="Optional out-of-combat neural policy checkpoint (auto-loads Ironclad RL; pass explicitly or train >=200 runs for other classes).")
     parser.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl")
     parser.add_argument("--combat-timeout", type=float, default=180)
     parser.add_argument("--max-actions", type=int, default=4000)

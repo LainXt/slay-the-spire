@@ -16,6 +16,7 @@ DEFAULT_SOURCES_DIR = Path("training-data") / "sources"
 DEFAULT_CLEAN_OUT = Path("training-data") / "a20h-clean.jsonl.gz"
 DEFAULT_MODEL_OUT = DEFAULT_POLICY_DIR / "heart-expanded.json"
 DEFAULT_STEAM_RUNS = Path(r"D:\steam\steamapps\common\SlayTheSpire\runs")
+DEFAULT_EXCLUDED_SUBPATHS = ("bad-silent", "lose-all-gold-max-hp-sample")
 
 
 def download_archive(url, dest_path, *, force=False, timeout=120):
@@ -136,7 +137,10 @@ def run_sync(
         "min_timestamp": min_timestamp,
         "no_mods": no_mods,
     }
-    all_runs = chain.from_iterable(history_records(p) for p in (*base_paths, *priority_sources))
+    all_runs = chain.from_iterable(
+        history_records(p, exclude_subpaths=DEFAULT_EXCLUDED_SUBPATHS)
+        for p in (*base_paths, *priority_sources)
+    )
     export_summary = export_filtered_runs(all_runs, clean_out, **filter_kwargs)
 
     reference = None
@@ -145,9 +149,11 @@ def run_sync(
         reference = json.loads(ref_file.read_text(encoding="utf-8"))
 
     model = train(
-        chain.from_iterable(history_records(p) for p in base_paths),
+        chain.from_iterable(history_records(p, exclude_subpaths=DEFAULT_EXCLUDED_SUBPATHS) for p in base_paths),
         reference=reference,
-        priority_runs=chain.from_iterable(history_records(p) for p in priority_sources),
+        priority_runs=chain.from_iterable(
+            history_records(p, exclude_subpaths=DEFAULT_EXCLUDED_SUBPATHS) for p in priority_sources
+        ),
         priority_weight=priority_weight,
         **filter_kwargs,
     )

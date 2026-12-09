@@ -63,11 +63,19 @@ def _collect_teacher_episode(args):
             floor = int(gc.floor_num)
             act = int(gc.act)
             hp_before = int(gc.cur_hp)
+            pots_before = sum(1 for p in (gc.rl_snapshot().get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
             trace = agent.play_battle_trace(gc)
             hp_after = int(gc.cur_hp)
+            pots_after = sum(1 for p in (gc.rl_snapshot().get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
+            hp_loss = max(0, hp_before - hp_after)
+            pots_spent = max(0, pots_before - pots_after)
             # Only keep decisions from fights the player actually survived!
             if gc.outcome != sts.GameOutcome.PLAYER_LOSS:
                 weight = 3.0 if floor >= 50 else (2.0 if act >= 2 else 1.0)
+                if hp_loss <= 3 and pots_spent == 0:
+                    weight *= 1.35  # SL ideal: minimal HP loss with zero potion spend
+                elif floor < 56 and pots_spent > 0 and hp_loss > 12:
+                    weight *= 0.80
                 for row in trace:
                     snap = row["snapshot"]
                     raw_actions = snap.get("actions") or []
@@ -83,7 +91,7 @@ def _collect_teacher_episode(args):
                 "act": act,
                 "floor": floor,
                 "room_type": "MonsterRoom",
-                "hp_loss": max(0, hp_before - hp_after),
+                "hp_loss": hp_loss,
             })
             continue
         snap_ooc = gc.rl_snapshot()
@@ -111,6 +119,11 @@ def _play_battle_solver_free(gc, mode, combat_model=None, deterministic=True):
     session = sts.BattleSession(gc)
     transitions = []
     hp_start = int(gc.cur_hp)
+    max_hp_start = int(gc.max_hp)
+    snap_init = session.snapshot()
+    pots_start = sum(1 for p in (snap_init.get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
+    is_boss = bool(snap_init.get("is_boss"))
+    is_elite = str(gc.cur_room).endswith("ELITE")
     floor = int(gc.floor_num)
     act = int(gc.act)
     steps = 0
@@ -192,19 +205,30 @@ def _play_battle_solver_free(gc, mode, combat_model=None, deterministic=True):
                 })
 
     won = session.outcome() == 1  # Outcome::PLAYER_VICTORY
+    snap_end = session.snapshot()
+    pots_end = sum(1 for p in (snap_end.get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
     session.exit_to(gc)
     hp_end = int(gc.cur_hp)
+    max_hp_end = int(gc.max_hp)
+    hp_loss = max(0, hp_start - hp_end)
+    pots_spent = max(0, pots_start - pots_end)
+    pots_gained = max(0, pots_end - pots_start)
+    max_hp_gained = max(0, max_hp_end - max_hp_start)
     if transitions:
         hp_frac = max(0.0, float(hp_end) / max(1, int(gc.max_hp)))
-        hp_loss_frac = max(0.0, float(hp_start - hp_end) / max(1, int(gc.max_hp)))
+        hp_loss_frac = max(0.0, float(hp_loss) / max(1, int(gc.max_hp)))
         if won:
-            bonus = 4.0 if floor >= 56 else (2.0 if floor in {16, 33, 50, 51, 55} else 1.0)
-            term_r = bonus + 0.6 * hp_frac - 0.8 * hp_loss_frac
+            bonus = 4.0 if floor >= 56 else (2.0 if (is_boss or floor in {16, 33, 50, 51, 55}) else 1.0)
+            # SL single-fight reward: strongly minimize HP loss, and conserve potions when HP loss is low!
+            clean_bonus = 0.35 if hp_loss == 0 else (0.15 if hp_loss <= 4 else 0.0)
+            pot_penalty_per = 0.0 if floor >= 56 else (0.20 if is_boss else (0.35 if is_elite else 0.60))
+            meta_bonus = 0.35 * pots_gained + 0.08 * max_hp_gained
+            term_r = bonus + 0.55 * hp_frac - 2.2 * hp_loss_frac + clean_bonus - pot_penalty_per * pots_spent + meta_bonus
         else:
-            term_r = -1.5
+            term_r = -1.8
         transitions[-1]["reward"] = term_r
         transitions[-1]["done"] = True
-    return won, transitions
+    return won, transitions, hp_loss, pots_spent
 
 
 def _run_solver_free_episode(args):
@@ -229,20 +253,25 @@ def _run_solver_free_episode(args):
     env._last_bits = {}
 
     all_transitions = []
+    tot_fights = 0
+    tot_hp_loss = 0
+    tot_pots_spent = 0
     guard = 0
     while gc.outcome == sts.GameOutcome.UNDECIDED and guard < 2000:
         guard += 1
         if gc.screen_state == sts.ScreenState.BATTLE:
-            hp_before = int(gc.cur_hp)
             floor = int(gc.floor_num)
             act = int(gc.act)
-            _, trans = _play_battle_solver_free(gc, mode, combat_model=combat_model, deterministic=deterministic)
+            _, trans, hp_loss, pots_spent = _play_battle_solver_free(gc, mode, combat_model=combat_model, deterministic=deterministic)
             all_transitions.extend(trans)
+            tot_fights += 1
+            tot_hp_loss += hp_loss
+            tot_pots_spent += pots_spent
             env.combat_history.append({
                 "act": act,
                 "floor": floor,
                 "room_type": "MonsterRoom",
-                "hp_loss": max(0, hp_before - int(gc.cur_hp)),
+                "hp_loss": hp_loss,
             })
             continue
         snap_ooc = gc.rl_snapshot()
@@ -260,7 +289,7 @@ def _run_solver_free_episode(args):
 
     victory = gc.outcome == sts.GameOutcome.PLAYER_VICTORY
     floor = int(gc.floor_num)
-    return all_transitions, floor, bool(victory and floor >= 55)
+    return all_transitions, floor, bool(victory and floor >= 55), tot_fights, tot_hp_loss, tot_pots_spent
 
 
 def _play_battle_hybrid(gc, combat_model, solver_sims=8000):
@@ -333,21 +362,28 @@ def _run_hybrid_eval_episode(args):
 
     total_fights = 0
     solver_fights = 0
+    tot_hp_loss = 0
+    tot_pots_spent = 0
     guard = 0
     while gc.outcome == sts.GameOutcome.UNDECIDED and guard < 2000:
         guard += 1
         if gc.screen_state == sts.ScreenState.BATTLE:
             hp_before = int(gc.cur_hp)
+            pots_before = sum(1 for p in (gc.rl_snapshot().get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
             floor = int(gc.floor_num)
             act = int(gc.act)
             used_solver = _play_battle_hybrid(gc, combat_model, solver_sims=solver_sims)
+            hp_loss = max(0, hp_before - int(gc.cur_hp))
+            pots_after = sum(1 for p in (gc.rl_snapshot().get("potions") or []) if p.get("id") and p["id"] != "EMPTY_POTION_SLOT")
             total_fights += 1
             solver_fights += int(used_solver)
+            tot_hp_loss += hp_loss
+            tot_pots_spent += max(0, pots_before - pots_after)
             env.combat_history.append({
                 "act": act,
                 "floor": floor,
                 "room_type": "MonsterRoom",
-                "hp_loss": max(0, hp_before - int(gc.cur_hp)),
+                "hp_loss": hp_loss,
             })
             continue
         snap_ooc = gc.rl_snapshot()
@@ -365,15 +401,15 @@ def _run_hybrid_eval_episode(args):
 
     victory = gc.outcome == sts.GameOutcome.PLAYER_VICTORY
     floor = int(gc.floor_num)
-    return floor, bool(victory and floor >= 55), total_fights, solver_fights
+    return floor, bool(victory and floor >= 55), total_fights, solver_fights, tot_hp_loss, tot_pots_spent
 
 
 def evaluate_hybrid(executor, seeds, ascension, combat_model, solver_sims=8000):
     sd = {k: v.detach().cpu() for k, v in combat_model.state_dict().items()}
     tasks = [(s, ascension, sd, solver_sims) for s in seeds]
     floors = []
-    a1 = a2 = a3 = hw = tot_f = sol_f = 0
-    for fl, win, tf, sf in executor.map(_run_hybrid_eval_episode, tasks):
+    a1 = a2 = a3 = hw = tot_f = sol_f = tot_hp = tot_pots = 0
+    for fl, win, tf, sf, hp_l, pot_s in executor.map(_run_hybrid_eval_episode, tasks):
         floors.append(fl)
         a1 += int(fl > 17)
         a2 += int(fl > 34)
@@ -381,6 +417,8 @@ def evaluate_hybrid(executor, seeds, ascension, combat_model, solver_sims=8000):
         hw += int(win)
         tot_f += tf
         sol_f += sf
+        tot_hp += hp_l
+        tot_pots += pot_s
     n = max(1, len(floors))
     return {
         "mode": f"hybrid(local_first+solver_{solver_sims})",
@@ -391,6 +429,8 @@ def evaluate_hybrid(executor, seeds, ascension, combat_model, solver_sims=8000):
         "act3_rate": round(a3 / n, 4),
         "heart_win_rate": round(hw / n, 4),
         "local_fight_share": round(1.0 - sol_f / max(1, tot_f), 4),
+        "mean_hp_loss_per_fight": round(tot_hp / max(1, tot_f), 2),
+        "mean_potions_spent_per_run": round(tot_pots / n, 2),
         "total_fights": tot_f,
         "solver_fights": sol_f,
     }
@@ -400,13 +440,16 @@ def evaluate_solver_free(executor, seeds, ascension, mode, combat_model=None):
     sd = {k: v.detach().cpu() for k, v in combat_model.state_dict().items()} if combat_model is not None else None
     tasks = [(s, ascension, mode, sd, True) for s in seeds]
     floors = []
-    a1 = a2 = a3 = hw = 0
-    for _, fl, win in executor.map(_run_solver_free_episode, tasks):
+    a1 = a2 = a3 = hw = tot_f = tot_hp = tot_pots = 0
+    for _, fl, win, tf, hp_l, pot_s in executor.map(_run_solver_free_episode, tasks):
         floors.append(fl)
         a1 += int(fl > 17)
         a2 += int(fl > 34)
         a3 += int(fl > 51)
         hw += int(win)
+        tot_f += tf
+        tot_hp += hp_l
+        tot_pots += pot_s
     n = max(1, len(floors))
     return {
         "mode": mode,
@@ -416,6 +459,8 @@ def evaluate_solver_free(executor, seeds, ascension, mode, combat_model=None):
         "act2_rate": round(a2 / n, 4),
         "act3_rate": round(a3 / n, 4),
         "heart_win_rate": round(hw / n, 4),
+        "mean_hp_loss_per_fight": round(tot_hp / max(1, tot_f), 2),
+        "mean_potions_spent_per_run": round(tot_pots / n, 2),
     }
 
 
@@ -623,15 +668,22 @@ def main():
             transitions = []
             ep_floors = []
             ep_wins = 0
-            for trans, fl, hw in ex.map(_run_solver_free_episode, tasks):
+            ep_fights = 0
+            ep_hp_loss = 0
+            ep_pots = 0
+            for trans, fl, hw, tf, hp_l, pot_s in ex.map(_run_solver_free_episode, tasks):
                 transitions.extend(trans)
                 ep_floors.append(fl)
                 ep_wins += int(hw)
+                ep_fights += tf
+                ep_hp_loss += hp_l
+                ep_pots += pot_s
             ent_coef = max(0.003, 0.015 * (1.0 - upd / max(1, args.ppo_updates)))
             stats = combat_ppo_update(model, opt, transitions, ent_coef=ent_coef, device=device, seed=upd)
             print(
                 f"Combat PPO {upd:02d}/{args.ppo_updates} | steps={len(transitions)} | "
-                f"floor={sum(ep_floors)/max(1,len(ep_floors)):.1f} hearts={ep_wins}/{len(ep_floors)} | "
+                f"floor={sum(ep_floors)/max(1,len(ep_floors)):.1f} hearts={ep_wins}/{len(ep_floors)} "
+                f"hp_loss/f={ep_hp_loss/max(1,ep_fights):.1f} pots/run={ep_pots/max(1,len(ep_floors)):.2f} | "
                 f"{stats} | {perf_counter() - t0:.1f}s",
                 flush=True,
             )

@@ -117,11 +117,11 @@ if ($bcText -match 'auto a = std::move\(actionQueue\.popFront\(\)\);\r?\n\s*a\(\
     Set-Content -Path $bcCpp -Value $bcText -Encoding UTF8 -NoNewline
 }
 
-# Upgrade BattleScumSearcher2 combat AI (biased playout ordering, no Fairy discard, Heart/loss eval, UCB norm).
+# Upgrade BattleScumSearcher2 combat AI (biased playout ordering, no Fairy discard, SL HP+potion/LizardTail conservation, Heart/loss eval, UCB norm).
 $searcherCpp = Join-Path $ExternalDir "src\sim\search\BattleScumSearcher2.cpp"
 $searcherText = Get-Content -Path $searcherCpp -Raw -Encoding UTF8
-if ($searcherText -notmatch "isMajorFight") {
-    Write-Host "Patching BattleScumSearcher2.cpp with upgraded Boss/Heart combat search..." -ForegroundColor Yellow
+if ($searcherText -notmatch "potionPreserveValue") {
+    Write-Host "Patching BattleScumSearcher2.cpp with upgraded SL Boss/Heart combat search..." -ForegroundColor Yellow
     $searcherText = $searcherText -replace 'double evalRange = bestActionValue - minActionValue;\r?\n\s*qualityValue = avgEvaluation / evalRange;', "double evalRange = std::max(1e-6, bestActionValue - minActionValue);`n        qualityValue = (avgEvaluation - minActionValue) / evalRange;"
     $searcherText = $searcherText -replace '(?s)void search::BattleScumSearcher2::playoutRandom\(BattleContext &state, std::vector<Action> &actionStack\) \{.*?\r?\n\}', @'
 void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vector<Action> &actionStack) {
@@ -150,7 +150,8 @@ void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vecto
             }
             const int potionCount = potionEnd - cardCount;
             const int roll = std::uniform_int_distribution<int>(0, 99)(randGen);
-            const int potionChance = potionCount > 0 ? (isHeart ? 20 : (isMajorFight ? 10 : 2)) : 0;
+            const bool lowHp = state.player.curHp * 2 < state.player.maxHp || state.player.curHp <= 25;
+            const int potionChance = potionCount > 0 ? (isHeart ? 20 : (isMajorFight ? 8 : (lowHp ? 3 : 1))) : 0;
             if (potionChance > 0 && roll < potionChance) {
                 selectedIdx = cardCount + std::uniform_int_distribution<int>(0, potionCount - 1)(randGen);
             } else if (cardCount > 0 && roll < 97) {
@@ -172,12 +173,86 @@ void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vecto
 '@
     $searcherText = $searcherText -replace 'if \(p == Potion::FAIRY_POTION\) \{\r?\n\s*node\.edges\.push_back\(\{Action\(ActionType::POTION, pIdx, -1\)\}\);\r?\n\s*continue;\r?\n\s*\}', "if (p == Potion::FAIRY_POTION) {`n            continue;`n        }"
     $searcherText = $searcherText -replace '(?s)double search::BattleScumSearcher2::evaluateEndState\(const BattleContext &bc\) \{.*?\r?\n\}', @'
+static double potionPreserveValue(sts::Potion p, bool isHeart, bool isShieldSpear, bool isBoss, bool isElite) {
+    if (isHeart || p == sts::Potion::EMPTY_POTION_SLOT || p == sts::Potion::INVALID) {
+        return 0.0;
+    }
+    double hallwayVal = 12.0;
+    switch (p) {
+        case sts::Potion::FAIRY_POTION:
+        case sts::Potion::GHOST_IN_A_JAR:
+        case sts::Potion::CULTIST_POTION:
+        case sts::Potion::DUPLICATION_POTION:
+        case sts::Potion::GAMBLERS_BREW:
+        case sts::Potion::SWIFT_POTION:
+        case sts::Potion::LIQUID_MEMORIES:
+        case sts::Potion::AMBROSIA:
+        case sts::Potion::FOCUS_POTION:
+        case sts::Potion::ENTROPIC_BREW:
+        case sts::Potion::HEART_OF_IRON:
+        case sts::Potion::FRUIT_JUICE:
+            hallwayVal = 20.0;
+            break;
+        case sts::Potion::ANCIENT_POTION:
+        case sts::Potion::BLESSING_OF_THE_FORGE:
+        case sts::Potion::DEXTERITY_POTION:
+        case sts::Potion::STRENGTH_POTION:
+        case sts::Potion::REGEN_POTION:
+        case sts::Potion::LIQUID_BRONZE:
+        case sts::Potion::POTION_OF_CAPACITY:
+        case sts::Potion::ENERGY_POTION:
+        case sts::Potion::POWER_POTION:
+        case sts::Potion::DISTILLED_CHAOS:
+            hallwayVal = 15.0;
+            break;
+        default:
+            hallwayVal = 12.0;
+            break;
+    }
+    if (isShieldSpear) { return hallwayVal * 0.40; }
+    if (isBoss) { return hallwayVal * 0.50; }
+    if (isElite) { return hallwayVal * 0.70; }
+    return hallwayVal;
+}
+
+static bool isEliteFight(sts::MonsterEncounter e) {
+    switch (e) {
+        case sts::MonsterEncounter::GREMLIN_NOB:
+        case sts::MonsterEncounter::LAGAVULIN:
+        case sts::MonsterEncounter::THREE_SENTRIES:
+        case sts::MonsterEncounter::GREMLIN_LEADER:
+        case sts::MonsterEncounter::SLAVERS:
+        case sts::MonsterEncounter::BOOK_OF_STABBING:
+        case sts::MonsterEncounter::GIANT_HEAD:
+        case sts::MonsterEncounter::NEMESIS:
+        case sts::MonsterEncounter::REPTOMANCER:
+        case sts::MonsterEncounter::LAGAVULIN_EVENT:
+        case sts::MonsterEncounter::COLOSSEUM_EVENT_NOBS:
+            return true;
+        default:
+            return false;
+    }
+}
+
 double search::BattleScumSearcher2::evaluateEndState(const BattleContext &bc) {
     const bool isHeart = bc.encounter == MonsterEncounter::THE_HEART;
-    double potionScore = isHeart ? 0.0 : (bc.potionCount * 4.0);
+    const bool isShieldSpear = bc.encounter == MonsterEncounter::SHIELD_AND_SPEAR;
+    const bool isBoss = isBossEncounter(bc.encounter);
+    const bool isElite = isEliteFight(bc.encounter);
 
     if (bc.outcome == Outcome::PLAYER_VICTORY) {
-        return 100.0 * (35.0 + bc.player.curHp + potionScore - (bc.turn * 0.01));
+        double potionScore = 0.0;
+        if (!isHeart) {
+            for (int i = 0; i < bc.potionCapacity; ++i) {
+                potionScore += potionPreserveValue(bc.potions[i], isHeart, isShieldSpear, isBoss, isElite);
+            }
+            const double hpScale = std::min(1.0, std::max(0.35, static_cast<double>(bc.player.curHp) / 24.0));
+            potionScore *= hpScale;
+        }
+        const double lizardTailBonus = (!isHeart && bc.player.hasRelic<RelicId::LIZARD_TAIL>()) ? 28.0 : 0.0;
+        const double lowHpPenalty = bc.player.curHp < 18 ? (18 - bc.player.curHp) * 0.85 : 0.0;
+        const double metaBonus = (bc.player.maxHp * 1.35) + (bc.player.gold * 0.06);
+        return 100.0 * (40.0 + bc.player.curHp - lowHpPenalty + potionScore + lizardTailBonus + metaBonus - (bc.turn * 0.01));
     } else {
         const bool couldHaveSpikers = bc.encounter == MonsterEncounter::THREE_SHAPES || bc.encounter == MonsterEncounter::FOUR_SHAPES;
         double energyPenalty = bc.energyWasted * -0.2 * (couldHaveSpikers ? 0 : 1);

@@ -11,6 +11,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from bench_examples import bench_examples
+from canonical_ids import canonical_card_base
 from expert_policy import EXPERT_FILE, evaluate_expert, fit_expert, read_examples
 from local_policy import (
     AREAS, DEFAULT_POLICY_DIR, action_key, candidates, decision_keys, learned_score, phase_keys,
@@ -64,18 +65,27 @@ def _archive_entry_mode(filename):
     return None
 
 
-def history_records(path):
+def _is_excluded_subpath(name, exclude_subpaths):
+    if not exclude_subpaths:
+        return False
+    norm = str(name).replace("\\", "/").casefold()
+    return any(part.casefold() in norm for part in exclude_subpaths)
+
+
+def history_records(path, exclude_subpaths=()):
     path = Path(path)
     if path.is_dir():
         for child in sorted(path.rglob("*")):
             if child.is_file() and child.suffix.lower() in HISTORY_SUFFIXES:
-                yield from history_records(child)
+                if _is_excluded_subpath(child, exclude_subpaths):
+                    continue
+                yield from history_records(child, exclude_subpaths=exclude_subpaths)
         return
     lower = path.name.lower()
     if lower.endswith((".tar.gz", ".tgz", ".tar")):
         with tarfile.open(path, "r:*") as archive:
             for member in archive:
-                if not member.isfile():
+                if not member.isfile() or _is_excluded_subpath(member.name, exclude_subpaths):
                     continue
                 mode = _archive_entry_mode(member.name)
                 if not mode:
@@ -92,7 +102,7 @@ def history_records(path):
     if lower.endswith(".zip"):
         with ZipFile(path) as archive:
             for entry in archive.infolist():
-                if entry.is_dir():
+                if entry.is_dir() or _is_excluded_subpath(entry.filename, exclude_subpaths):
                     continue
                 mode = _archive_entry_mode(entry.filename)
                 if not mode:
@@ -123,7 +133,7 @@ def decode_history(data, suffix):
 def card_token(card):
     if card in {"SKIP", "Singing Bowl"}:
         return {"SKIP": "skip", "Singing Bowl": "choose:singing bowl"}[card]
-    return f"card:{card}"
+    return f"card:{canonical_card_base(card)}"
 
 
 def historical_examples(paths):

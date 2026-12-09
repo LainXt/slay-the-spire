@@ -10,30 +10,24 @@ import math
 from pathlib import Path
 import random
 
-from heart_policy import choice_features, linear_score
+from canonical_ids import (
+    STARTER_DECKS, STARTER_RELICS, STARTER_RELIC_UPGRADES, VALID_CHARACTERS,
+    canonical_boss_id, canonical_card_base, canonical_card_id, canonical_relic_id,
+)
+from heart_policy import choice_features, linear_score, task_weights_for
 from local_policy import DEFAULT_POLICY_DIR
 from run_strategy import ENERGY_RELICS, POTION_SHOP_VALUE, RELIC_SHOP_VALUE
 from train_policy import history_records, write_model
 
 
-STARTER_DECKS = {
-    "IRONCLAD": {"Strike_R": 5, "Defend_R": 4, "Bash": 1},
-    "THE_SILENT": {"Strike_G": 5, "Defend_G": 5, "Neutralize": 1, "Survivor": 1},
-    "DEFECT": {"Strike_B": 4, "Defend_B": 4, "Zap": 1, "Dualcast": 1},
-    "WATCHER": {"Strike_P": 4, "Defend_P": 4, "Eruption": 1, "Vigilance": 1},
-}
-
-VALID_CHARACTERS = frozenset(STARTER_DECKS)
-
-
 def base_card_id(card):
-    return card.partition("+")[0]
+    return canonical_card_base(card)
 
 
 def reward_token(card):
     if card in {"SKIP", "Singing Bowl", "SingingBowl"}:
         return "skip"
-    return "card:" + card
+    return "card:" + canonical_card_id(card)
 
 
 def filter_reason(
@@ -87,7 +81,7 @@ def filter_reason(
 
 
 def reconstruct_state_at_floor(run, floor):
-    """Approximate the player's deck, relics, and current act boss right before a decision on `floor`."""
+    """Approximate the player's deck, relics, and canonical act boss right before a decision on `floor`."""
     character = run["character_chosen"]
     deck = Counter(STARTER_DECKS.get(character, ()))
     if run.get("ascension_level", 0) >= 10:
@@ -115,6 +109,26 @@ def reconstruct_state_at_floor(run, floor):
             if deck[cid] > 0:
                 deck[cid] -= 1
 
+    final_relics = {canonical_relic_id(r) for r in (run.get("relics") or ()) if r}
+    relics = set()
+    starter_relic = STARTER_RELICS.get(character)
+    run_relics_list = [canonical_relic_id(r) for r in (run.get("relics") or ()) if r]
+    if run.get("neow_bonus") == "BOSS_RELIC":
+        # Neow boss-relic swap removes the starter relic and puts the swapped boss relic at index 0.
+        if neow.get("relicsObtained"):
+            relics.update(canonical_relic_id(r) for r in neow["relicsObtained"] if r)
+        elif run_relics_list:
+            relics.add(run_relics_list[0])
+    else:
+        if starter_relic:
+            relics.add(starter_relic)
+        relics.update(canonical_relic_id(r) for r in (neow.get("relicsObtained") or ()) if r)
+        if not neow.get("relicsObtained"):
+            if run.get("neow_bonus") == "THREE_ENEMY_KILL":
+                relics.add("NeowsBlessing")
+            elif run.get("neow_bonus") == "RANDOM_COMMON_RELIC" and len(run_relics_list) >= 2:
+                relics.add(run_relics_list[1])
+
     for event in run.get("event_choices") or ():
         if int(event.get("floor", 999)) >= floor:
             continue
@@ -124,19 +138,29 @@ def reconstruct_state_at_floor(run, floor):
             cid = base_card_id(card)
             if deck[cid] > 0:
                 deck[cid] -= 1
+        for rid in event.get("relics_obtained") or ():
+            if rid:
+                relics.add(canonical_relic_id(rid))
+        for rid in event.get("relics_lost") or ():
+            if rid:
+                relics.discard(canonical_relic_id(rid))
 
-    final_relics = set(run.get("relics") or ())
-    relics = set(neow.get("relicsObtained") or ())
-    relics.update(r["key"] for r in (run.get("relics_obtained") or ()) if isinstance(r, dict) and r.get("key") and int(r.get("floor", 999)) < floor)
-    relics.update(
-        r.get("picked") for f, r in zip((17, 34), run.get("boss_relics") or ())
-        if isinstance(r, dict) and f < floor and r.get("picked")
-    )
+    for r in (run.get("relics_obtained") or ()):
+        if isinstance(r, dict) and r.get("key") and int(r.get("floor", 999)) < floor:
+            relics.add(canonical_relic_id(r["key"]))
+    for f, r in zip((17, 34), run.get("boss_relics") or ()):
+        if isinstance(r, dict) and f < floor and r.get("picked"):
+            picked_r = canonical_relic_id(r["picked"])
+            relics.add(picked_r)
+            replaced = STARTER_RELIC_UPGRADES.get(picked_r)
+            if replaced:
+                relics.discard(replaced)
     for item, p_floor in zip(run.get("items_purchased") or (), run.get("item_purchase_floors") or ()):
         if not item or int(p_floor) >= floor:
             continue
-        if item in final_relics or item in RELIC_SHOP_VALUE or item in ENERGY_RELICS:
-            relics.add(item)
+        canon_r = canonical_relic_id(item)
+        if canon_r in final_relics or canon_r in RELIC_SHOP_VALUE or canon_r in ENERGY_RELICS:
+            relics.add(canon_r)
         elif item in POTION_SHOP_VALUE or "Potion" in item or item.endswith(("Brew", "Juice", "Oil", "Jar", "Elixir")):
             continue
         else:
@@ -148,7 +172,7 @@ def reconstruct_state_at_floor(run, floor):
     boss_floor = 16 if floor <= 16 else 33 if floor <= 33 else 50
     for fight in run.get("damage_taken") or ():
         if int(fight.get("floor", -1)) == boss_floor:
-            act_boss = fight.get("enemies")
+            act_boss = canonical_boss_id(fight.get("enemies"))
             break
     return {"deck": deck, "relics": relics, "act_boss": act_boss}
 
@@ -194,8 +218,8 @@ def samples(run):
         not_picked = boss_offer.get("not_picked") or []
         if not picked or picked in {"SKIP", "skip"}:
             continue
-        chosen = f"relic:{picked}"
-        tokens = sorted({chosen, *(f"relic:{r}" for r in not_picked if r)})
+        chosen = f"relic:{canonical_relic_id(picked)}"
+        tokens = sorted({chosen, *(f"relic:{canonical_relic_id(r)}" for r in not_picked if r)})
         if len(tokens) > 1:
             ctx = reconstruct_state_at_floor(run, floor)
             yield "boss_relics", chosen, {t: choice_features("boss_relics", t, character, floor, deck_context=ctx) for t in tokens}
@@ -280,69 +304,104 @@ def held_out_seeds(seeds):
     return set(ordered[:len(ordered) // 5])
 
 
+def held_out_identities_stratified(identities):
+    """Stratified 20% held-out split per character so each class gets balanced evaluation."""
+    by_char = defaultdict(list)
+    for seed, character in identities:
+        by_char[character].append((seed, character))
+    held = set()
+    for character, items in by_char.items():
+        ordered = sorted(items, key=lambda item: hashlib.sha256(f"{item[1]}:{item[0]}".encode()).digest())
+        k = max(1, len(ordered) // 5) if len(ordered) >= 5 else 0
+        held.update(ordered[:k])
+    if not held and len(identities) >= 5:
+        ordered_all = sorted(identities, key=lambda item: hashlib.sha256(f"{item[1]}:{item[0]}".encode()).digest())
+        held.update(ordered_all[:max(1, len(ordered_all) // 5)])
+    return held
+
+
 def train(runs, extra_runs=(), reference=None, *, priority_runs=(), priority_weight=3.0, **filter_kwargs):
     episodes = winning_episodes(runs, sample_weight=1.0, **filter_kwargs)
-    original_seeds = {seed for seed, _ in episodes}
-    if len(original_seeds) < 5:
+    original_ids = set(episodes)
+    if len(original_ids) < 5:
         raise ValueError("Need at least five separate A20 Heart-winning seeds.")
-    held = held_out_seeds(original_seeds)
+    held = held_out_identities_stratified(original_ids)
     for identity, rows in winning_episodes(extra_runs, sample_weight=1.0, **filter_kwargs).items():
         episodes.setdefault(identity, rows)
     for identity, rows in winning_episodes(priority_runs, sample_weight=priority_weight, **filter_kwargs).items():
         # Priority curated runs override generic duplicates so modern NoSL runs take precedence.
         episodes[identity] = rows
-    extra_seeds = {seed for seed, _ in episodes} - original_seeds
-    held.update(held_out_seeds(extra_seeds))
-    model = {"version": 2, "source": "public A20 Heart run history",
-             "sl_status": "not documented per run unless curated priority source",
-             "target": "ascension 20, final recorded enemy The Heart, victory",
-             "episodes": len(episodes), "held_out_seeds": len(held), "test_seed_ids": sorted(held),
-             "characters": dict(Counter(c for _, c in episodes)), "evaluation": {}}
+    extra_ids = set(episodes) - original_ids
+    if extra_ids:
+        held.update(held_out_identities_stratified(extra_ids))
+    model = {
+        "version": 3,
+        "source": "public A20 Heart run history",
+        "sl_status": "not documented per run unless curated priority source",
+        "target": "ascension 20, final recorded enemy The Heart, victory",
+        "episodes": len(episodes),
+        "held_out_seeds": len(held),
+        "test_seed_ids": sorted(f"{c}:{s}" for s, c in held),
+        "characters": dict(Counter(c for _, c in episodes)),
+        "by_character": {c: {} for c in sorted({c for _, c in episodes})},
+        "evaluation": {},
+    }
     for task in ("camp", "cards", "boss_relics"):
         training, test = [], []
-        train_by_char = Counter()
+        train_by_char = defaultdict(list)
         test_by_char = defaultdict(list)
-        for (seed, character), rows in episodes.items():
+        for identity, rows in episodes.items():
+            _, character = identity
             task_rows = [(t, opts, w) for name, t, opts, w in rows if name == task]
-            if seed in held:
+            if identity in held:
                 test.extend(task_rows)
                 test_by_char[character].extend(task_rows)
             else:
                 training.extend(task_rows)
-                train_by_char[character] += len(task_rows)
+                train_by_char[character].extend(task_rows)
         if not test or not training:
             if task == "boss_relics":
                 continue
             raise ValueError(f"No train/test examples for {task}")
-        weights = fit(training)
-        hits = sum(max(opts, key=lambda t: linear_score(weights, opts[t])) == chosen for chosen, opts, _ in test)
-        picked = Counter(chosen for chosen, _, _ in training)
-        offered = Counter(t for _, opts, _ in training for t in opts)
-        baseline = sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in test)
+        # Global fallback weights + isolated per-character weights (prevents cross-class feature contamination).
+        global_weights = fit(training)
+        model[task] = global_weights
+
+        total_hits = 0
+        total_baseline = 0
+        total_ref = 0
         by_char = {}
+        min_isolated = 200 if task == "cards" else 500
         for character in sorted(set(train_by_char) | set(test_by_char)):
+            char_train = train_by_char[character]
             char_test = test_by_char[character]
+            char_weights = fit(char_train) if len(char_train) >= min_isolated else global_weights
+            model["by_character"].setdefault(character, {})[task] = char_weights
+            c_hits = sum(max(opts, key=lambda t: linear_score(char_weights, opts[t])) == chosen for chosen, opts, _ in char_test)
+            picked = Counter(chosen for chosen, _, _ in char_train)
+            offered = Counter(t for _, opts, _ in char_train for t in opts)
+            c_base = sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in char_test)
+            total_hits += c_hits
+            total_baseline += c_base
             char_entry = {
-                "train": train_by_char[character],
+                "train": len(char_train),
                 "test": len(char_test),
-                "correct": sum(max(opts, key=lambda t: linear_score(weights, opts[t])) == chosen for chosen, opts, _ in char_test),
-                "pick_rate_correct": sum(max(opts, key=lambda t: (picked[t] + 1) / (offered[t] + 2)) == chosen for chosen, opts, _ in char_test),
+                "correct": c_hits,
+                "pick_rate_correct": c_base,
             }
-            if reference is not None and task in reference:
-                char_entry["reference_correct"] = sum(
-                    max(opts, key=lambda t: linear_score(reference[task], opts[t])) == chosen
-                    for chosen, opts, _ in char_test
-                )
+            if reference is not None:
+                ref_w = task_weights_for(reference, task, character)
+                if ref_w:
+                    c_ref = sum(max(opts, key=lambda t: linear_score(ref_w, opts[t])) == chosen for chosen, opts, _ in char_test)
+                    char_entry["reference_correct"] = c_ref
+                    total_ref += c_ref
             by_char[character] = char_entry
         model["evaluation"][task] = {
-            "train": len(training), "test": len(test), "correct": hits,
-            "pick_rate_correct": baseline, "by_character": by_char,
+            "train": len(training), "test": len(test), "correct": total_hits,
+            "pick_rate_correct": total_baseline, "by_character": by_char,
         }
         if reference is not None and task in reference:
-            model["evaluation"][task]["reference_correct"] = sum(
-                max(opts, key=lambda t: linear_score(reference[task], opts[t])) == chosen
-                for chosen, opts, _ in test)
-        model[task] = weights
+            model["evaluation"][task]["reference_correct"] = total_ref
     return model
 
 

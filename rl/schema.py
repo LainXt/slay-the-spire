@@ -3,6 +3,7 @@
 import hashlib
 import re
 
+from canonical_ids import canonical_boss_id
 from run_strategy import (
     ENERGY_RELICS, POTION_SHOP_VALUE, RELIC_SHOP_VALUE, ROLE_CARDS, STRONG, UPGRADE_TIERS,
 )
@@ -14,7 +15,8 @@ from run_strategy import (
 VOCAB_SIZE = 1024
 MAX_DECK_ITEMS = 48
 MAX_RELICS = 32
-GLOBAL_DIM = 36
+LEGACY_GLOBAL_DIM = 36
+GLOBAL_DIM = 48
 DECK_ITEM_DIM = 12
 CAND_DIM = 24
 
@@ -85,10 +87,18 @@ _KNOWN_ENTITIES = sorted(
     | set(RELIC_SHOP_VALUE)
     | set(POTION_SHOP_VALUE)
     | {
-        "Strike_R", "Defend_R", "Bash", "AscendersBane", "CurseOfTheBell", "Necronomicurse",
-        "Burning Blood", "Black Blood", "Snecko Eye", "Runic Pyramid", "Runic Cube",
+        "Strike_R", "Defend_R", "Bash",
+        "Strike_G", "Defend_G", "Neutralize", "Survivor",
+        "Strike_B", "Defend_B", "Zap", "Dualcast",
+        "Strike_P", "Defend_P", "Eruption", "Vigilance",
+        "AscendersBane", "CurseOfTheBell", "Necronomicurse",
+        "Burning Blood", "Black Blood",
+        "Ring of the Snake", "Ring of the Serpent", "HoveringKite", "WristBlade",
+        "Cracked Core", "FrozenCore", "Inserter", "Nuclear Battery",
+        "PureWater", "HolyWater", "VioletLotus",
+        "Snecko Eye", "Runic Pyramid", "Runic Cube",
         "Pandora's Box", "Empty Cage", "Astrolabe", "Calling Bell", "Tiny House",
-        "Black Star", "Sacred Bark", "Mark of the Bloom", "Wound", "Burn", "Dazed", "Slimed",
+        "Black Star", "SacredBark", "Mark of the Bloom", "Wound", "Burn", "Dazed", "Slimed",
         "room:M", "room:E", "room:R", "room:$", "room:?", "room:T", "boss", "skip", "purge", "leave",
     }
 )
@@ -114,7 +124,8 @@ def screen_id(screen_type):
 
 
 def boss_id(act_boss):
-    return BOSS_VOCAB.get(act_boss, 11 if act_boss else 0)
+    canon = canonical_boss_id(act_boss)
+    return BOSS_VOCAB.get(canon, 11 if canon else 0)
 
 
 _EVENT_ID_CANON = {

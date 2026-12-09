@@ -329,7 +329,7 @@ class MultiCharacterDataPipelineTest(unittest.TestCase):
             self.assertIn("by_character", saved["evaluation"]["cards"])
             # Critical regression check: load_policies must accept v2 heart models written by train_heart/sync_heart_data.
             loaded = load_policies(DEFAULT_POLICY_DIR, model_out)
-            self.assertEqual(loaded["a20_heart"]["version"], 2)
+            self.assertEqual(loaded["a20_heart"]["version"], 3)
             self.assertIn("boss_relics", loaded["a20_heart"])
 
     def test_load_policies_rejects_invalid_version_or_bad_boss_relics(self):
@@ -353,7 +353,8 @@ class MultiCharacterDataPipelineTest(unittest.TestCase):
             {"floor": 5, "cards_transformed": ["Strike_B"], "cards_obtained": ["Biased Cognition"]},
         ]
         ctx = reconstruct_state_at_floor(run, 10)
-        self.assertIn("Orange Pellets", ctx["relics"])
+        self.assertIn("OrangePellets", ctx["relics"])
+        self.assertIn("Cracked Core", ctx["relics"])
         self.assertEqual(ctx["deck"]["Core Surge"], 1)
         self.assertEqual(ctx["deck"]["Biased Cognition"], 1)
         self.assertEqual(ctx["deck"]["Strike_B"], 3)

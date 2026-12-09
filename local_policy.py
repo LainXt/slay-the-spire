@@ -5,9 +5,12 @@ import math
 import re
 from pathlib import Path
 
+from canonical_ids import canonical_card_base
 from decision import is_combat
 from expert_policy import comparison_votes, preferred_token, state_features
-from heart_policy import boss_relic_prior, choice_features, context_from_state, linear_score, trained_choice
+from heart_policy import (
+    boss_relic_prior, choice_features, context_from_state, linear_score, task_weights_for, trained_choice,
+)
 from run_strategy import (
     boss_relic_score, card_value, deck_counts, grid_score, path_score,
     relic_ids, reward_score, shop_score, transform_value,
@@ -132,13 +135,18 @@ def load_policies(directory, heart_path=None):
             if model.get("version") != 1 or model.get("area") != area:
                 raise ValueError(f"Incompatible policy file: {path}")
             models[area] = model["counts"]
-    path = heart_path if heart_path is not None else directory / "heart.json"
+    if heart_path is not None:
+        path = heart_path
+    else:
+        expanded = directory / "heart-expanded.json"
+        path = expanded if expanded.exists() else directory / "heart.json"
     if heart_path is not None or path.exists():
         heart = json.loads(path.read_text(encoding="utf-8"))
         if (
-            heart.get("version") not in {1, 2}
+            heart.get("version") not in {1, 2, 3}
             or not all(isinstance(heart.get(t), dict) for t in ("cards", "camp"))
             or ("boss_relics" in heart and not isinstance(heart["boss_relics"], dict))
+            or ("by_character" in heart and not isinstance(heart["by_character"], dict))
         ):
             raise ValueError(f"Incompatible policy file: {path}")
         models["a20_heart"] = heart
@@ -231,21 +239,25 @@ def rest_rule(state, scores):
 
 def heart_prior(state, options, model, weight=1.5):
     """Softmax of the A20 Heart imitation model, centred on zero, for use as a tie-breaker."""
-    if not model or state.get("ascension_level") != 20 or "cards" not in model:
+    if not model or state.get("ascension_level") != 20:
+        return {}
+    weights = task_weights_for(model, "cards", state.get("class"))
+    if not weights:
         return {}
     tokens = {}
     for option in options:
         token = option["token"]
         if token.startswith("card:"):
             card = state["screen_state"]["cards"][option["index"]]
-            tokens[token] = token + ("+" if card.get("upgrades", 0) else "")
+            base = canonical_card_base(token.removeprefix("card:"))
+            tokens[token] = f"card:{base}" + ("+" if card.get("upgrades", 0) else "")
         elif token in {"skip", "choose:bowl"}:
             tokens[token] = "skip"
     if len(tokens) < 2:
         return {}
     hp = state.get("current_hp", 1) / max(1, state.get("max_hp", 1))
     deck_ctx = context_from_state(state)
-    raw = {token: linear_score(model["cards"], choice_features("cards", feature, state["class"], state.get("floor", 0), hp, deck_context=deck_ctx))
+    raw = {token: linear_score(weights, choice_features("cards", feature, state["class"], state.get("floor", 0), hp, deck_context=deck_ctx))
            for token, feature in tokens.items()}
     top = max(raw.values())
     masses = {token: math.exp(value - top) for token, value in raw.items()}

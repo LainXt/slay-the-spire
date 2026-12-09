@@ -1,5 +1,6 @@
 """Solver-free 4-character tactical in-combat policy (plus optional neural CombatNet hook)."""
 
+from canonical_ids import canonical_card_base, canonical_relic_id
 from local_policy import combat_selection_action
 
 
@@ -19,17 +20,41 @@ SETUP_POWERS = {
     "Capacitor": 7.4, "Loop": 7.3, "Buffer": 7.6, "Self Repair": 7.5,
     "Creative AI": 7.0, "Machine Learning": 6.6, "Static Discharge": 6.2, "Storm": 6.0, "Heatsinks": 6.2,
     # Watcher
-    "MentalFortress": 8.6, "Adaptation": 8.5, "Rushdown": 8.5, "Foresight": 7.6,
+    "MentalFortress": 8.6, "Adaptation": 8.5, "Wireheading": 7.6,
     "Devotion": 7.4, "Establishment": 7.0, "LikeWater": 6.8, "Fasting2": 7.2,
     "DevaForm": 7.0, "Omega": 8.8, "Nirvana": 6.5, "Study": 5.8, "BattleHymn": 6.0,
 }
 
 ENERGY_AND_DRAW = {
     "Offering", "Adrenaline", "Seeing Red", "Bloodletting", "Battle Trance", "Scrawl",
-    "Seek", "MasterOfStrategy", "Acrobatics", "Prepared", "Calculated Gamble", "Backflip",
+    "Seek", "Master of Strategy", "Acrobatics", "Prepared", "Calculated Gamble", "Backflip",
     "Coolheaded", "Skim", "Compile Driver", "Fission", "Turbo", "Aggregate", "Double Energy",
     "Reboot", "EmptyMind", "InnerPeace", "CutThroughFate", "Miracle", "Finesse", "FlashOfSteel",
     "Burning Pact", "Pommel Strike", "Shrug It Off", "Dark Shackles", "Secret Technique", "Secret Weapon",
+    "Steam Power",
+}
+
+# Core non-direct-damage/block functional skills across all 4 characters so they never tie end_turn (0.0).
+UTILITY_SKILLS = {
+    # Ironclad
+    "Spot Weakness": 5.8, "Limit Break": 6.2, "Exhume": 5.2, "Double Tap": 4.8,
+    "Dual Wield": 4.2, "Entrench": 4.5, "Flex": 3.8, "Infernal Blade": 3.5, "Warcry": 2.4,
+    # Silent
+    "Blade Dance": 6.6, "Deadly Poison": 5.4, "Bouncing Flask": 6.2, "Crippling Poison": 6.4,
+    "Corpse Explosion": 6.8, "Terror": 6.5, "Phantasmal Killer": 6.0, "Burst": 5.6,
+    "Night Terror": 5.8, "Venomology": 12.0, "Malaise": 6.8, "Cloak And Dagger": 5.2,
+    "Escape Plan": 3.5, "Calculated Gamble": 4.8, "Outmaneuver": 3.6, "Blur": 4.6,
+    "Doppelganger": 4.4, "Bullet Time": 5.0, "Distraction": 3.0,
+    # Defect
+    "Zap": 5.2, "Dualcast": 6.0, "Tempest": 5.6, "Rainbow": 6.4, "Darkness": 5.4,
+    "Chill": 6.2, "Chaos": 4.8, "Fusion": 5.8, "Consume": 6.2, "Multi-Cast": 5.6,
+    "Recursion": 4.8, "Hologram": 5.2, "Amplify": 4.5, "Recycle": 3.6, "White Noise": 4.4,
+    "Auto Shields": 4.5, "Force Field": 4.2, "Stack": 3.8, "Steam": 4.6,
+    # Watcher
+    "Omniscience": 8.0, "Wish": 6.8, "ClearTheMind": 4.8, "Crescendo": 4.8, "Vengeance": 5.8,
+    "Prostrate": 4.6, "Pray": 5.2, "Worship": 5.0, "Collect": 4.2, "WreathOfFlame": 4.4,
+    "ForeignInfluence": 4.2, "Swivel": 4.5, "Alpha": 5.2, "Beta": 5.8, "Perseverance": 4.2,
+    "Evaluate": 4.8, "Crescendo": 4.6,
 }
 
 VULN_CARDS = {"Bash", "Shockwave", "Uppercut", "Thunderclap", "Terror", "Beam Cell", "Trip", "Indignation", "CrushJoints"}
@@ -49,8 +74,8 @@ MULTI_HIT_CARDS = {
     "Riddle With Holes", "Glass Knife", "Skewer", "Finisher", "Eviscerate",
     "Rip and Tear", "Barrage", "Thunder Strike", "Tantrum", "Ragnarok", "BowlingBash",
 }
-WRATH_ENTRY = {"Eruption", "Tantrum", "Indignation", "Crescendo", "SimmeringFury"}
-WRATH_EXIT = {"Vigilance", "FearNoEvil", "InnerPeace", "Meditate", "Tranquility", "EmptyFist", "EmptyBody", "EmptyMind"}
+WRATH_ENTRY = {"Eruption", "Tantrum", "Indignation", "Crescendo", "Vengeance"}
+WRATH_EXIT = {"Vigilance", "FearNoEvil", "InnerPeace", "Meditate", "ClearTheMind", "EmptyFist", "EmptyBody", "EmptyMind"}
 END_OF_TURN_CARDS = {"Vault", "Conclude", "Meditate", "PressTheAttack"}
 POISON_APPLIERS = {"Deadly Poison", "Bouncing Flask", "Poisoned Stab", "Crippling Poison", "Corpse Explosion", "Noxious Fumes"}
 
@@ -67,6 +92,13 @@ OFFENSIVE_BOSS_POTIONS = {
     "EntropicBrew": 7.0, "ColorlessPotion": 6.5, "FocusPotion": 8.8, "Ambrosia": 9.2,
     "StancePotion": 7.5, "Poison Potion": 7.0, "CunningPotion": 7.0, "PotionOfCapacity": 8.2,
 }
+PREMIUM_HEART_POTIONS = frozenset({
+    "GhostInAJar", "CultistPotion", "DuplicationPotion", "GamblersBrew", "LiquidMemories",
+    "Swift Potion", "Ambrosia", "FocusPotion", "HeartOfIron", "EntropicBrew",
+    "Ancient Potion", "BlessingOfTheForge", "Fruit Juice", "FairyPotion",
+})
+SELF_DAMAGE_CARDS = frozenset({"Offering", "Hemokinesis", "Bloodletting", "Brutality", "Combust"})
+META_SCALING_FINISHERS = frozenset({"Feed", "LessonLearned", "HandOfGreed", "RitualDagger"})
 
 # Rough base values when live card metadata lacks explicit damage/block fields.
 KNOWN_BLOCK = {
@@ -93,7 +125,7 @@ KNOWN_DAMAGE = {
     "Flying Knee": 8, "Poisoned Stab": 6, "Quick Slash": 8, "Slice": 6, "Sucker Punch": 7,
     "All Out Attack": 10, "Dash": 10, "Eviscerate": 21, "Finisher": 12, "Masterful Stab": 12,
     "Predator": 15, "Riddle With Holes": 15, "Skewer": 14, "Die Die Die": 13, "Glass Knife": 16,
-    "Ball Lightning": 7, "Barrage": 12, "Beam Cell": 3, "Claw": 3, "Cold Snap": 6,
+    "Ball Lightning": 7, "Barrage": 12, "Beam Cell": 3, "Gash": 3, "Cold Snap": 6,
     "Compile Driver": 7, "Go for the Eyes": 3, "Rebound": 9, "Streamline": 15, "Sweeping Beam": 6,
     "Doom and Gloom": 10, "FTL": 5, "Melter": 10, "Rip and Tear": 14, "Scrape": 7,
     "Sunder": 24, "All For One": 10, "Core Surge": 11, "Hyperbeam": 26, "Meteor Strike": 24,
@@ -153,7 +185,7 @@ def _passive_end_of_turn_block(combat):
 
 
 def _estimate_card_damage(card, player, target_monster=None):
-    cid = card.get("id", "")
+    cid = canonical_card_base(card.get("id", ""))
     upgrades = int(card.get("upgrades", 0))
     if cid == "Body Slam":
         base = int(player.get("block", 0))
@@ -180,7 +212,7 @@ def _estimate_card_damage(card, player, target_monster=None):
 
 
 def _estimate_card_block(card, player):
-    cid = card.get("id", "")
+    cid = canonical_card_base(card.get("id", ""))
     upgrades = int(card.get("upgrades", 0))
     base = KNOWN_BLOCK.get(cid, 0)
     if base <= 0:
@@ -234,12 +266,68 @@ DANGEROUS_ELITE_IDS = frozenset({
 })
 
 
+def _effective_card_cost(card, has_corruption):
+    if card.get("free_to_play_once") or (has_corruption and card.get("type") == "SKILL"):
+        return 0
+    return max(0, int(card.get("cost", 1)))
+
+
+def _estimate_hand_playable_block(hand, player, energy, has_corruption):
+    """Estimate maximum block playable from current hand within available energy (greedy by block/cost)."""
+    candidates = []
+    for c in hand:
+        if not c.get("is_playable") or c.get("type") == "CURSE":
+            continue
+        blk = _estimate_card_block(c, player)
+        if blk <= 0:
+            continue
+        cost = _effective_card_cost(c, has_corruption)
+        if cost <= energy:
+            candidates.append((blk / max(0.5, cost), cost, blk))
+    candidates.sort(key=lambda x: (-x[0], x[1]))
+    rem = energy
+    total = 0.0
+    for _, cost, blk in candidates:
+        if cost <= rem:
+            rem -= cost
+            total += blk
+    return total
+
+
+def _has_multi_card_lethal(hand, player, monsters, energy, has_corruption):
+    """Return True if playable attacks in hand within current energy can finish ALL remaining enemies."""
+    if not monsters or len(monsters) > 2:
+        return False
+    total_ehp = sum(int(m.get("current_hp", 1)) + int(m.get("block", 0)) for _, m in monsters)
+    target_ref = monsters[0][1] if len(monsters) == 1 else None
+    attacks = []
+    for c in hand:
+        if not c.get("is_playable") or c.get("type") != "ATTACK":
+            continue
+        cost = _effective_card_cost(c, has_corruption)
+        if cost > energy:
+            continue
+        dmg = _estimate_card_damage(c, player, target_ref)
+        if c.get("id") in AOE_CARDS and len(monsters) == 2:
+            dmg *= 2.0
+        if dmg > 0:
+            attacks.append((dmg / max(0.5, cost), cost, dmg))
+    attacks.sort(key=lambda x: (-x[0], x[1]))
+    rem = energy
+    total_dmg = 0.0
+    for _, cost, dmg in attacks:
+        if cost <= rem:
+            rem -= cost
+            total_dmg += dmg
+    return total_dmg >= total_ehp
+
+
 def should_escalate_to_solver(state):
     """Decide whether the current combat state is complex/high-stakes enough to invoke the solver.
 
-    Returns `(escalate: bool, reason: str | None)`. Used by `--combat-backend hybrid`:
-    normal hallway fights stay fast & solver-free via local/neural combat AI; bosses,
-    dangerous elites, lethal/heavy incoming turns, and high-branching combo turns escalate.
+    Returns `(escalate: bool, reason: str | None)`. Follows SL single-combat principles:
+    keep fights solver-free when local play achieves 0/minimal HP loss with 0 potions,
+    and escalate whenever significant avoidable HP loss or potion usage is at stake.
     """
     combat = state.get("combat") or {}
     player = combat.get("player") or {}
@@ -251,7 +339,7 @@ def should_escalate_to_solver(state):
     floor = int(state.get("floor", 0))
     act = int(state.get("act", 1))
     room_type = str(state.get("room_type") or "")
-    relic_names = {r.get("id") for r in (state.get("relics") or ()) if isinstance(r, dict)}
+    relic_names = {canonical_relic_id(r.get("id")) for r in (state.get("relics") or ()) if isinstance(r, dict)}
     monster_ids = {str(m.get("id") or "") for _, m in monsters}
 
     if state.get("screen_type") == "CARD_REWARD" and "Toolbox" in relic_names and int(combat.get("turn", 1)) == 1:
@@ -264,22 +352,29 @@ def should_escalate_to_solver(state):
     max_hp = max(1, int(player.get("max_hp", state.get("max_hp", 80))))
     hp_ratio = cur_hp / max(1, max_hp)
     cur_block = int(player.get("block", 0))
+    energy = int(player.get("energy", 3))
+    has_corruption = _power_amount(player, "Corruption") > 0
     incoming = _total_incoming_damage(combat)
     deficit = max(0, incoming - cur_block - _passive_end_of_turn_block(combat))
+    hand_blk = _estimate_hand_playable_block(hand, player, energy, has_corruption)
+    unblockable_deficit = max(0.0, deficit - hand_blk)
 
     if room_type == "MonsterRoomElite" or bool(monster_ids & DANGEROUS_ELITE_IDS):
-        if act >= 2 or hp_ratio < 0.72 or deficit >= 18:
+        if act >= 2 or hp_ratio < 0.72 or deficit >= 18 or unblockable_deficit >= 10:
             return True, "dangerous_elite"
 
     if deficit >= cur_hp:
         return True, f"lethal_incoming({deficit}>={cur_hp})"
     if deficit >= max(24, int(cur_hp * 0.45)):
         return True, f"heavy_incoming({deficit})"
+    # SL HP-loss guard: escalate when hand block alone cannot prevent >= 14 HP loss (unless we have lethal!).
+    if unblockable_deficit >= 14 and not _has_multi_card_lethal(hand, player, monsters, energy, has_corruption):
+        return True, f"unblockable_hp_loss({int(unblockable_deficit)})"
 
     playable = [c for c in hand if c.get("is_playable")]
     if len(hand) >= 8 and len(playable) >= 5:
         return True, "large_hand_combo"
-    if ("Dead Branch" in relic_names and _power_amount(player, "Corruption") > 0) and len(playable) >= 3:
+    if ("Dead Branch" in relic_names and has_corruption) and len(playable) >= 3:
         return True, "branch_corruption_combo"
     if (_power_amount(player, "Confused") > 0 or "Snecko Eye" in relic_names) and len(playable) >= 5 and incoming >= 15:
         return True, "snecko_complex"
@@ -289,17 +384,23 @@ def should_escalate_to_solver(state):
     return False, None
 
 
-def _is_major_fight(state, combat):
+def _is_boss_or_act4(state, combat):
     room = str(state.get("room_type") or "")
-    if room in {"MonsterRoomBoss", "MonsterRoomElite"}:
+    if room == "MonsterRoomBoss":
         return True
     if state.get("act", 1) == 4 or state.get("floor", 0) in {16, 33, 50, 51, 55, 56}:
         return True
     for _, m in _live_monsters(combat):
-        mid = str(m.get("id") or "")
-        if mid in BOSS_MONSTER_IDS:
+        if str(m.get("id") or "") in BOSS_MONSTER_IDS:
             return True
     return False
+
+
+def _is_major_fight(state, combat):
+    room = str(state.get("room_type") or "")
+    if room in {"MonsterRoomBoss", "MonsterRoomElite"}:
+        return True
+    return _is_boss_or_act4(state, combat)
 
 
 def choose_combat_action(state, combat_net=None):
@@ -347,12 +448,18 @@ def choose_combat_action(state, combat_net=None):
     has_fnp = _power_amount(player, "Feel No Pain") > 0
     has_de = _power_amount(player, "Dark Embrace") > 0
     has_artifact = _power_amount(player, "Artifact") > 0
+    is_boss_or_act4 = _is_boss_or_act4(state, combat)
     is_major = _is_major_fight(state, combat)
     is_heart = any(str(m.get("id") or "") == "CorruptHeart" for _, m in monsters)
     awakened_p1 = any(str(m.get("id") or "") == "AwakenedOne" and _power_amount(m, "Curiosity") > 0 for _, m in monsters)
+    gremlin_nob_alive = any(str(m.get("id") or "") == "GremlinNob" for _, m in monsters)
     beat_of_death = sum(_power_amount(m, "BeatOfDeath", "Beat of Death") for _, m in monsters)
+    hand_playable_blk = _estimate_hand_playable_block(hand, player, energy, has_corruption)
+    unblockable_deficit = max(0.0, deficit - hand_playable_blk)
+    has_full_lethal = _has_multi_card_lethal(hand, player, monsters, energy, has_corruption)
+    total_monster_ehp = sum(int(m.get("current_hp", 1)) + int(m.get("block", 0)) for _, m in monsters)
 
-    hand_ids = {c.get("id") for c in hand if c.get("is_playable")}
+    hand_ids = {canonical_card_base(c.get("id")) for c in hand if c.get("is_playable")}
     has_exit_in_hand = bool(hand_ids & WRATH_EXIT)
     has_core_surge = "Core Surge" in hand_ids
     has_poison_on_board = any(_power_amount(m, "Poison") > 0 for _, m in monsters)
@@ -380,18 +487,35 @@ def choose_combat_action(state, combat_net=None):
             pid = potions[p_idx].get("id", "")
             if pid == "FairyPotion":
                 continue
-            # Only drink potions in major fights (Boss/Elite/Heart) or to prevent lethal / huge damage.
+            # SL consumable conservation:
+            # - Against The Heart: zero residual value, use freely.
+            # - Otherwise NEVER burn a potion if hand cards already yield lethal or full block!
+            # - Save premium Heart potions unless facing lethal or massive unpreventable HP loss.
+            if not is_heart and has_full_lethal:
+                continue
+            is_premium = pid in PREMIUM_HEART_POTIONS
+            low_hp = cur_hp <= max(20, int(max_hp * 0.45))
             want_drink = False
             pot_score = -5.0
             if is_heart:
                 want_drink = True
-                pot_score = 12.0 + DEFENSIVE_POTIONS.get(pid, OFFENSIVE_BOSS_POTIONS.get(pid, 4.0))
-            elif pid in DEFENSIVE_POTIONS and (deficit >= cur_hp or (is_major and deficit >= 20) or deficit >= 28):
+                pot_score = 14.0 + DEFENSIVE_POTIONS.get(pid, OFFENSIVE_BOSS_POTIONS.get(pid, 4.0))
+            elif unblockable_deficit >= cur_hp:
+                # Lethal rescue: drinking saves the run!
                 want_drink = True
-                pot_score = 9.0 + DEFENSIVE_POTIONS[pid] + (10.0 if deficit >= cur_hp else 0.0)
-            elif pid in OFFENSIVE_BOSS_POTIONS and is_major and turn <= 3:
-                want_drink = True
-                pot_score = 7.5 + OFFENSIVE_BOSS_POTIONS[pid]
+                pot_score = 30.0 + DEFENSIVE_POTIONS.get(pid, OFFENSIVE_BOSS_POTIONS.get(pid, 5.0))
+            elif pid in DEFENSIVE_POTIONS:
+                hp_threshold = 26 if is_premium else 18
+                if low_hp:
+                    hp_threshold = 18 if is_premium else 12
+                if unblockable_deficit >= hp_threshold:
+                    want_drink = True
+                    pot_score = 10.0 + DEFENSIVE_POTIONS[pid] + (unblockable_deficit - hp_threshold) * 0.35
+            elif pid in OFFENSIVE_BOSS_POTIONS and is_boss_or_act4 and turn <= 3:
+                # Only spend offensive scaling potions early in Act 2+ Boss / Act 4 (or low-HP Act 1 Boss).
+                if state.get("act", 1) >= 2 or cur_hp < int(max_hp * 0.78):
+                    want_drink = True
+                    pot_score = (6.5 if is_premium else 8.5) + OFFENSIVE_BOSS_POTIONS[pid] * 0.6
             if not want_drink:
                 continue
             targets = action.get("target_indices") or [None]
@@ -413,7 +537,7 @@ def choose_combat_action(state, combat_net=None):
         if not 0 <= c_idx < len(hand):
             continue
         card = hand[c_idx]
-        cid = card.get("id", "")
+        cid = canonical_card_base(card.get("id", ""))
         ctype = card.get("type", "")
         cost = int(card.get("cost", 1))
         if card.get("free_to_play_once") or (has_corruption and ctype == "SKILL"):
@@ -432,7 +556,7 @@ def choose_combat_action(state, combat_net=None):
             est_blk = _estimate_card_block(card, player)
             score = 0.0
 
-            # 1) Guaranteed lethal check (killing last enemy wins immediately!)
+            # 1) Guaranteed lethal check (killing last enemy wins immediately with 0 damage taken!)
             if len(monsters) == 1 and target_monster is not None:
                 ehp = int(target_monster.get("current_hp", 1)) + int(target_monster.get("block", 0))
                 if est_dmg >= ehp:
@@ -440,6 +564,31 @@ def choose_combat_action(state, combat_net=None):
             elif cid in AOE_CARDS and est_dmg > 0:
                 if all(est_dmg >= int(m.get("current_hp", 1)) + int(m.get("block", 0)) for _, m in monsters):
                     score += 100.0
+            elif has_full_lethal and est_dmg > 0:
+                # Multi-card lethal in hand: finish the fight cleanly to take 0 HP loss!
+                score += 45.0
+
+            # 1b) Permanent meta-scaling / free resource generation (Venomology/Alchemize, Genetic Algorithm, Feed, Lesson Learned, Hand of Greed)
+            if cid == "Venomology":
+                score += 14.0  # Generates a free potion (huge SL resource gain!)
+            if cid == "Genetic Algorithm":
+                score += 9.0   # Permanently grows future block
+            if cid in UTILITY_SKILLS and cid != "Venomology":
+                u_val = UTILITY_SKILLS[cid]
+                # Dualcast / Multi-Cast only shine when at least one orb is channeled!
+                if cid in {"Dualcast", "Multi-Cast"} and not (player.get("orbs") or ()):
+                    u_val = -2.0
+                score += u_val
+            if cid in META_SCALING_FINISHERS and target_monster is not None:
+                ehp = int(target_monster.get("current_hp", 1)) + int(target_monster.get("block", 0))
+                if est_dmg >= ehp:
+                    score += 24.0
+            if cid in SELF_DAMAGE_CARDS:
+                # SL HP preservation: avoid spending HP on Offering/Hemokinesis/Bloodletting when fight is nearly over or HP is low.
+                if total_monster_ehp <= 16 or cur_hp <= 14:
+                    score -= 10.0
+                elif not is_major and deficit == 0:
+                    score -= 3.0
 
             # 2) Setup Powers
             if cid in SETUP_POWERS:
@@ -478,12 +627,17 @@ def choose_combat_action(state, combat_net=None):
             if cid in VULN_CARDS:
                 score += 5.5 if any(c.get("type") == "ATTACK" and c.get("id") != cid and c.get("is_playable") for c in hand) else 2.5
 
-            # 6) Block valuation vs incoming damage
+            # 6) SL Minimum-HP-loss Block valuation vs incoming damage
             if est_blk > 0:
                 useful_blk = min(est_blk, float(deficit))
-                if deficit > 0:
-                    urgency = 1.6 if deficit >= cur_hp else (1.15 if deficit >= cur_hp * 0.4 else 0.75)
-                    score += useful_blk * urgency + 2.0
+                if deficit > 0 and not has_full_lethal:
+                    # Strictly prioritize preventing avoidable HP loss over non-lethal chip attacks!
+                    urgency = 3.2 if deficit >= cur_hp else (2.1 if deficit >= cur_hp * 0.35 else 1.55)
+                    blk_score = useful_blk * urgency + 3.0
+                    # Gremlin Nob punishes Skills with +2/+3 Strength — only block big hits against Nob.
+                    if gremlin_nob_alive and ctype == "SKILL" and deficit < cur_hp and useful_blk < 10:
+                        blk_score -= 9.0
+                    score += blk_score
                 elif has_barricade or "Body Slam" in hand_ids:
                     score += est_blk * 0.45 + 1.5
                 elif has_corruption and ctype == "SKILL":
@@ -494,11 +648,22 @@ def choose_combat_action(state, combat_net=None):
 
             # 7) Damage & AoE valuation
             if est_dmg > 0:
-                dmg_mult = 0.42 if (deficit == 0 or deficit < cur_hp * 0.35) else 0.25
+                # When facing unblocked damage without lethal, value attacks lower than preventing HP loss
+                # EXCEPT when an attack directly kills an attacking enemy (removing its damage!).
+                kills_attacker = (
+                    target_monster is not None
+                    and _monster_attack_damage(target_monster) > 0
+                    and est_dmg >= int(target_monster.get("current_hp", 1)) + int(target_monster.get("block", 0))
+                )
+                dmg_mult = 0.42 if (deficit == 0 or has_full_lethal or kills_attacker) else 0.24
                 if cid in AOE_CARDS and len(monsters) >= 2:
                     score += est_dmg * len(monsters) * dmg_mult + 3.0
                 else:
                     score += est_dmg * dmg_mult + 1.5
+                if kills_attacker:
+                    # Killing an attacking enemy saves ALL its incoming damage — worth at least as much as blocking it!
+                    saved = _monster_attack_damage(target_monster)
+                    score += saved * 1.7 + 4.0
                 if target_monster is not None:
                     score += _target_score(target_monster, cid, est_dmg) * 0.25
 

@@ -133,7 +133,19 @@ Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观
 训练自己的无求解器神经战斗模型 `CombatNet`（专家蒸馏 + 无求解器 PPO）：
 
 ```powershell
+# 铁甲战士（C++ sts_lightspeed 蒸馏 + SL 最低掉血/省药水 PPO）：
 .\.venv\Scripts\python.exe -m rl.train_combat --harvest-runs 200 --distill-epochs 14 --ppo-updates 40 --out policies/rl_combat_ironclad.pt
+
+# 猎手 / 机器人 / 观者 · 局外离线神经模型（Phase 2：直接从清洗后的 A20H 人类轨迹训练 OutOfCombatNet）：
+.\.venv\Scripts\python.exe -m rl.train_offline_ooc --data training-data/a20h-clean.jsonl.gz --character non_ironclad
+
+# 猎手 / 机器人 / 观者 · 局内战斗模型蒸馏（Phase 3：从实机求解器轨迹蒸馏 4 职业 CombatNet）：
+.\.venv\Scripts\python.exe -m rl.distill_live_combat --character THE_SILENT --traces training-data/eval-silent
+
+# 固定 30 种子 A20 实机评测（Phase 4）：
+.\.venv\Scripts\python.exe evaluate.py --seed-file seeds-silent-a20.txt --character THE_SILENT --ascension 20
+.\.venv\Scripts\python.exe evaluate.py --seed-file seeds-defect-a20.txt --character DEFECT --ascension 20
+.\.venv\Scripts\python.exe evaluate.py --seed-file seeds-watcher-a20.txt --character WATCHER --ascension 20
 ```
 
 如需启用原生求解器作为 `hybrid` 升级后端或 `engine` 模式，请在同一次 ModTheSpire 启动中启用 **STS1 Engine Solver 1.0.25**、**STS1 Agent Engine Companion**、BaseMod 和所选的 Communication Mod（自动拉起模式会自动检测并加载 `mods/` 目录中的 solver JAR）。工具箱开场三选一由计算器自带的启发式选择，牌进入手牌后再开始战斗搜索。[对应计算器源码](https://github.com/zck070718/sts1-engine-solver/tree/8176964)

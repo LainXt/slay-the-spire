@@ -2,14 +2,16 @@
 
 from collections import Counter
 
+from canonical_ids import CHARACTER_ORDER, STARTER_RELICS, canonical_card_base, canonical_relic_id
 from local_policy import fallback_score, heart_prior
 from rl.schema import (
     ACTION_KIND_VOCAB, CAND_DIM, DECK_ITEM_DIM, GLOBAL_DIM, MAX_DECK_ITEMS, MAX_RELICS,
     boss_id, canonical_event_token, entity_id, screen_id,
 )
 from run_strategy import (
-    ROLE_CARDS, base_energy, deck_cards_list, deck_counts, has_exhaust_engine,
-    has_strength_scaling, relic_ids, role_counts,
+    ORB_GENERATORS, ROLE_CARDS, SCRY_CARDS, base_energy, deck_cards_list, deck_counts,
+    has_discard_engine, has_exhaust_engine, has_orb_focus, has_poison_engine,
+    has_shiv_engine, has_stance_engine, has_strength_scaling, relic_ids, role_counts,
 )
 
 ROLE_ORDER = ("damage", "block", "area", "scaling", "draw", "energy", "status_clear")
@@ -58,6 +60,11 @@ def _encode_global(state, deck_counter, relics, counts):
     act = state.get("act", 1)
     floor = state.get("floor", 0)
 
+    char = state.get("class")
+    starter_relic = STARTER_RELICS.get(char)
+    orb_gen_cnt = sum(deck_counter.get(c, 0) for c in ORB_GENERATORS)
+    scry_cnt = sum(deck_counter.get(c, 0) for c in SCRY_CARDS)
+
     vec = [
         _clip(floor / 56.0, 0.0, 1.2),
         _clip(act / 4.0, 0.0, 1.0),
@@ -77,7 +84,7 @@ def _encode_global(state, deck_counter, relics, counts):
         _clip(curses / 5.0, 0.0, 1.0),
         # 7 role densities
         *(_clip(counts[r] / 8.0, 0.0, 1.5) for r in ROLE_ORDER),
-        # Engine-computed synergy/state flags
+        # Engine-computed synergy/state flags (indices 23..35 kept identical for legacy 36-dim Ironclad checkpoints!)
         1.0 if has_exhaust_engine(deck_counter, relics) else 0.0,
         1.0 if has_strength_scaling(deck_counter, relics) else 0.0,
         1.0 if "Snecko Eye" in relics else 0.0,
@@ -91,6 +98,16 @@ def _encode_global(state, deck_counter, relics, counts):
         _clip(_recent_hp_loss(state) / 35.0, 0.0, 1.5),
         _clip(screen_id(state.get("screen_type")) / 12.0, 0.0, 1.0),
         _clip(boss_id(state.get("act_boss")) / 12.0, 0.0, 1.0),
+        # 4-character extensions (indices 36..47)
+        *(1.0 if char == c else 0.0 for c in CHARACTER_ORDER),
+        1.0 if has_poison_engine(deck_counter, relics) else 0.0,
+        1.0 if has_shiv_engine(deck_counter, relics) else 0.0,
+        1.0 if has_discard_engine(deck_counter, relics) else 0.0,
+        1.0 if has_orb_focus(deck_counter, relics) else 0.0,
+        _clip(orb_gen_cnt / 6.0, 0.0, 1.5),
+        1.0 if has_stance_engine(deck_counter, relics) else 0.0,
+        _clip(scry_cnt / 4.0, 0.0, 1.5),
+        1.0 if (starter_relic and starter_relic in relics) else 0.0,
     ]
     assert len(vec) == GLOBAL_DIM, len(vec)
     return vec
@@ -104,7 +121,7 @@ def _encode_deck(state):
     ids = []
     feats = []
     for card in cards[:MAX_DECK_ITEMS]:
-        cid = card.get("id", "")
+        cid = canonical_card_base(card.get("id", ""))
         ids.append(entity_id(cid))
         cost = card.get("cost", 1)
         cost_val = _clip((cost if isinstance(cost, int) and cost >= 0 else 1) / 3.0, 0.0, 1.5)
@@ -132,7 +149,7 @@ def _encode_deck(state):
 
 
 def _encode_relics(relics):
-    ids = [entity_id(r) for r in sorted(relics)[:MAX_RELICS]]
+    ids = [entity_id(canonical_relic_id(r)) for r in sorted(relics)[:MAX_RELICS]]
     return ids or [0]
 
 
