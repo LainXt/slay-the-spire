@@ -412,13 +412,20 @@ class LightspeedIroncladEnv:
             reward += 2.5
         if act > self._last_act:
             reward += {1: 1.2, 2: 3.0, 3: 6.0}.get(self._last_act, 3.0)
+            if act == 4:
+                # Reward entering Act 4 with preserved potions (aligned with SL combat objective).
+                held_pots = sum(
+                    1 for p in state.get("potions", ())
+                    if isinstance(p, dict) and p.get("id") not in {None, "", "Potion Slot"}
+                )
+                reward += 0.40 * held_pots
         if self._last_floor < 56 <= floor:
             # Defeated Act 4 Spire Shield & Spear, entering The Heart
-            reward += 4.0
+            reward += 4.5
         if keys_held > self._last_keys:
             reward += 0.5 * (keys_held - self._last_keys)
         if done:
-            reward += 30.0 if heart_victory else (5.0 if victory else -1.0)
+            reward += 45.0 if heart_victory else (5.0 if victory else -1.0)
         self._last_floor = floor
         self._last_act = act
         self._last_keys = keys_held

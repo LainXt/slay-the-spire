@@ -335,7 +335,7 @@ def main():
 
         def _eval_score(ev):
             return (
-                ev["heart_win_rate"] * 300.0
+                ev["heart_win_rate"] * 450.0
                 + ev["act3_rate"] * 60.0
                 + ev["act2_rate"] * 20.0
                 + ev["mean_floor"]
@@ -349,7 +349,7 @@ def main():
             dt = round(perf_counter() - t0, 1)
             print(f"BC warm-start ({len(bc_data)} decisions, {dt}s): {bc_stats} | eval={ev}", flush=True)
             _append_log(log_path, {"stage": "bc", "decisions": len(bc_data), "seconds": dt, "bc": bc_stats, "eval": ev})
-            model.save_checkpoint(args.out, meta={"stage": "bc", "env": args.env, "eval": ev, "rules_baseline": rules_ev})
+            model.save_checkpoint(args.out, meta={"character": "IRONCLAD", "stage": "bc", "env": args.env, "eval": ev, "rules_baseline": rules_ev})
             best_score = _eval_score(ev)
         elif args.resume and args.resume.exists():
             resume_ev = evaluate_policy(model, args.env, eval_seed_list, args.ascension, models, eval_sims, device, executor=executor, use_rl=True)
@@ -415,10 +415,10 @@ def main():
                 score = _eval_score(ev)
                 print(f"  EVAL ({args.eval_seeds} seeds): {json.dumps(ev)} (vs rules floor={rules_ev['mean_floor']})", flush=True)
                 _append_log(log_path, {"stage": "eval", "update": update, "eval": ev})
-                model.save_checkpoint(latest_path, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev})
+                model.save_checkpoint(latest_path, meta={"character": "IRONCLAD", "stage": "ppo", "update": update, "env": args.env, "eval": ev})
                 if score >= best_score:
                     best_score = score
-                    model.save_checkpoint(args.out, meta={"stage": "ppo", "update": update, "env": args.env, "eval": ev, "rules_baseline": rules_ev})
+                    model.save_checkpoint(args.out, meta={"character": "IRONCLAD", "stage": "ppo", "update": update, "env": args.env, "eval": ev, "rules_baseline": rules_ev})
                     print(f"  Saved best checkpoint -> {args.out}", flush=True)
     finally:
         if executor is not None:
