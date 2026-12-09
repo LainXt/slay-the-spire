@@ -689,3 +689,93 @@
 {"stage": "ppo", "update": 59, "steps": 4473, "train_floor": 31.2, "wins": 1, "stats": {"policy_loss": -0.005, "value_loss": 4.3879, "entropy": 0.4498, "approx_kl": 0.00111}, "seconds": 42.0}
 {"stage": "ppo", "update": 60, "steps": 4753, "train_floor": 32.2, "wins": 1, "stats": {"policy_loss": -0.0045, "value_loss": 4.0194, "entropy": 0.449, "approx_kl": 0.00087}, "seconds": 48.4}
 {"stage": "eval", "update": 60, "eval": {"mode": "rl", "seeds": 60, "mean_floor": 37.78, "act1_rate": 0.8833, "act2_rate": 0.4833, "act3_rate": 0.1333, "heart_win_rate": 0.0}}
+{"stage": "rules_baseline", "eval": {"mode": "rules", "seeds": 50, "mean_floor": 37.38, "act1_rate": 0.82, "act2_rate": 0.48, "act3_rate": 0.4, "heart_win_rate": 0.18}}
+{"stage": "bc", "decisions": 9129, "seconds": 341.2, "bc": {"bc_loss": 0.3622, "bc_acc": 0.8807}, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 35.74, "act1_rate": 0.78, "act2_rate": 0.44, "act3_rate": 0.36, "heart_win_rate": 0.1}}
+{"stage": "ppo", "update": 1, "steps": 3688, "train_floor": 35.8, "wins": 8, "stats": {"policy_loss": 0.0044, "value_loss": 25.0438, "entropy": 0.2846, "approx_kl": 0.00625}, "seconds": 52.9}
+{"stage": "ppo", "update": 2, "steps": 3361, "train_floor": 33.4, "wins": 6, "stats": {"policy_loss": -0.0028, "value_loss": 23.0337, "entropy": 0.2997, "approx_kl": 0.00403}, "seconds": 31.7}
+{"stage": "ppo", "update": 3, "steps": 3183, "train_floor": 31.8, "wins": 7, "stats": {"policy_loss": -0.0093, "value_loss": 26.8673, "entropy": 0.2975, "approx_kl": 0.00533}, "seconds": 39.2}
+{"stage": "ppo", "update": 4, "steps": 3452, "train_floor": 33.8, "wins": 8, "stats": {"policy_loss": 0.0005, "value_loss": 25.5775, "entropy": 0.2925, "approx_kl": 0.00651}, "seconds": 78.0}
+{"stage": "ppo", "update": 5, "steps": 3447, "train_floor": 33.2, "wins": 4, "stats": {"policy_loss": -0.0018, "value_loss": 14.7631, "entropy": 0.2967, "approx_kl": 0.00595}, "seconds": 56.0}
+{"stage": "ppo", "update": 6, "steps": 3378, "train_floor": 33.5, "wins": 8, "stats": {"policy_loss": 0.0041, "value_loss": 26.7326, "entropy": 0.2945, "approx_kl": 0.00418}, "seconds": 38.6}
+{"stage": "ppo", "update": 7, "steps": 2954, "train_floor": 28.9, "wins": 6, "stats": {"policy_loss": -0.0019, "value_loss": 21.5363, "entropy": 0.3039, "approx_kl": 0.00408}, "seconds": 36.8}
+{"stage": "ppo", "update": 8, "steps": 3711, "train_floor": 36.3, "wins": 11, "stats": {"policy_loss": -0.0031, "value_loss": 30.7805, "entropy": 0.3031, "approx_kl": 0.00513}, "seconds": 43.4}
+{"stage": "ppo", "update": 9, "steps": 3232, "train_floor": 31.7, "wins": 9, "stats": {"policy_loss": -0.0031, "value_loss": 28.3132, "entropy": 0.3225, "approx_kl": 0.00531}, "seconds": 46.2}
+{"stage": "ppo", "update": 10, "steps": 3229, "train_floor": 32.0, "wins": 7, "stats": {"policy_loss": 0.0028, "value_loss": 23.0534, "entropy": 0.3272, "approx_kl": 0.00463}, "seconds": 40.7}
+{"stage": "eval", "update": 10, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 32.02, "act1_rate": 0.72, "act2_rate": 0.3, "act3_rate": 0.22, "heart_win_rate": 0.06}}
+{"stage": "ppo", "update": 11, "steps": 3470, "train_floor": 34.7, "wins": 9, "stats": {"policy_loss": 0.0294, "value_loss": 26.3256, "entropy": 0.3258, "approx_kl": 0.00406}, "seconds": 39.5}
+{"stage": "ppo", "update": 12, "steps": 3207, "train_floor": 31.3, "wins": 5, "stats": {"policy_loss": 0.0006, "value_loss": 17.2418, "entropy": 0.3232, "approx_kl": 0.00501}, "seconds": 55.4}
+{"stage": "ppo", "update": 13, "steps": 3683, "train_floor": 37.1, "wins": 11, "stats": {"policy_loss": 0.0059, "value_loss": 28.489, "entropy": 0.3329, "approx_kl": 0.00672}, "seconds": 39.5}
+{"stage": "ppo", "update": 14, "steps": 3468, "train_floor": 34.8, "wins": 10, "stats": {"policy_loss": 0.0088, "value_loss": 27.8236, "entropy": 0.3431, "approx_kl": 0.00544}, "seconds": 24.9}
+{"stage": "ppo", "update": 15, "steps": 3241, "train_floor": 31.8, "wins": 6, "stats": {"policy_loss": 0.004, "value_loss": 19.9083, "entropy": 0.3555, "approx_kl": 0.00726}, "seconds": 27.3}
+{"stage": "ppo", "update": 16, "steps": 2903, "train_floor": 28.4, "wins": 2, "stats": {"policy_loss": -0.0122, "value_loss": 9.5175, "entropy": 0.3601, "approx_kl": 0.00798}, "seconds": 21.0}
+{"stage": "ppo", "update": 17, "steps": 3357, "train_floor": 33.1, "wins": 6, "stats": {"policy_loss": 0.0028, "value_loss": 18.5596, "entropy": 0.3635, "approx_kl": 0.0052}, "seconds": 22.8}
+{"stage": "ppo", "update": 18, "steps": 2818, "train_floor": 28.2, "wins": 6, "stats": {"policy_loss": 0.0154, "value_loss": 20.7536, "entropy": 0.3658, "approx_kl": 0.00477}, "seconds": 30.1}
+{"stage": "ppo", "update": 19, "steps": 3404, "train_floor": 33.4, "wins": 8, "stats": {"policy_loss": 0.0126, "value_loss": 21.545, "entropy": 0.3754, "approx_kl": 0.00573}, "seconds": 36.8}
+{"stage": "ppo", "update": 20, "steps": 3153, "train_floor": 30.9, "wins": 6, "stats": {"policy_loss": 0.0016, "value_loss": 19.0215, "entropy": 0.3645, "approx_kl": 0.00523}, "seconds": 33.9}
+{"stage": "eval", "update": 20, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 32.02, "act1_rate": 0.7, "act2_rate": 0.36, "act3_rate": 0.24, "heart_win_rate": 0.04}}
+{"stage": "ppo", "update": 21, "steps": 3230, "train_floor": 32.1, "wins": 9, "stats": {"policy_loss": -0.0006, "value_loss": 25.6276, "entropy": 0.3691, "approx_kl": 0.00435}, "seconds": 36.1}
+{"stage": "ppo", "update": 22, "steps": 3169, "train_floor": 31.3, "wins": 10, "stats": {"policy_loss": -0.0019, "value_loss": 28.4165, "entropy": 0.3588, "approx_kl": 0.00329}, "seconds": 22.1}
+{"stage": "ppo", "update": 23, "steps": 3160, "train_floor": 31.1, "wins": 5, "stats": {"policy_loss": -0.0007, "value_loss": 16.6184, "entropy": 0.3668, "approx_kl": 0.004}, "seconds": 26.7}
+{"stage": "ppo", "update": 24, "steps": 3337, "train_floor": 32.6, "wins": 4, "stats": {"policy_loss": -0.0002, "value_loss": 13.1613, "entropy": 0.3675, "approx_kl": 0.00663}, "seconds": 24.8}
+{"stage": "ppo", "update": 25, "steps": 3407, "train_floor": 33.4, "wins": 6, "stats": {"policy_loss": -0.0037, "value_loss": 17.4474, "entropy": 0.3515, "approx_kl": 0.00611}, "seconds": 33.9}
+{"stage": "ppo", "update": 26, "steps": 3135, "train_floor": 31.4, "wins": 6, "stats": {"policy_loss": -0.0075, "value_loss": 18.6337, "entropy": 0.34, "approx_kl": 0.00646}, "seconds": 46.6}
+{"stage": "ppo", "update": 27, "steps": 3163, "train_floor": 31.0, "wins": 7, "stats": {"policy_loss": 0.0001, "value_loss": 20.3007, "entropy": 0.3421, "approx_kl": 0.00568}, "seconds": 38.4}
+{"stage": "ppo", "update": 28, "steps": 3012, "train_floor": 29.3, "wins": 5, "stats": {"policy_loss": -0.0075, "value_loss": 16.6424, "entropy": 0.3444, "approx_kl": 0.0057}, "seconds": 40.9}
+{"stage": "ppo", "update": 29, "steps": 3166, "train_floor": 31.7, "wins": 9, "stats": {"policy_loss": 0.0008, "value_loss": 26.3895, "entropy": 0.344, "approx_kl": 0.00459}, "seconds": 30.1}
+{"stage": "ppo", "update": 30, "steps": 3173, "train_floor": 31.2, "wins": 4, "stats": {"policy_loss": -0.0007, "value_loss": 13.8144, "entropy": 0.3366, "approx_kl": 0.00501}, "seconds": 42.7}
+{"stage": "eval", "update": 30, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 34.16, "act1_rate": 0.86, "act2_rate": 0.36, "act3_rate": 0.22, "heart_win_rate": 0.1}}
+{"stage": "ppo", "update": 31, "steps": 3091, "train_floor": 31.2, "wins": 11, "stats": {"policy_loss": -0.0032, "value_loss": 30.5101, "entropy": 0.348, "approx_kl": 0.00639}, "seconds": 46.4}
+{"stage": "ppo", "update": 32, "steps": 3468, "train_floor": 35.1, "wins": 5, "stats": {"policy_loss": 0.0059, "value_loss": 14.5184, "entropy": 0.3416, "approx_kl": 0.00627}, "seconds": 40.1}
+{"stage": "ppo", "update": 33, "steps": 3462, "train_floor": 35.1, "wins": 7, "stats": {"policy_loss": -0.0012, "value_loss": 18.3888, "entropy": 0.3563, "approx_kl": 0.00611}, "seconds": 51.5}
+{"stage": "ppo", "update": 34, "steps": 3121, "train_floor": 31.6, "wins": 8, "stats": {"policy_loss": 0.0138, "value_loss": 21.9376, "entropy": 0.3589, "approx_kl": 0.00608}, "seconds": 33.4}
+{"stage": "ppo", "update": 35, "steps": 3103, "train_floor": 31.1, "wins": 8, "stats": {"policy_loss": -0.0049, "value_loss": 21.9099, "entropy": 0.3838, "approx_kl": 0.00593}, "seconds": 84.3}
+{"stage": "ppo", "update": 36, "steps": 3292, "train_floor": 33.2, "wins": 6, "stats": {"policy_loss": 0.0029, "value_loss": 17.5846, "entropy": 0.3963, "approx_kl": 0.00366}, "seconds": 57.1}
+{"stage": "ppo", "update": 37, "steps": 3546, "train_floor": 35.3, "wins": 10, "stats": {"policy_loss": -0.0055, "value_loss": 24.68, "entropy": 0.3931, "approx_kl": 0.00557}, "seconds": 85.3}
+{"stage": "ppo", "update": 38, "steps": 3478, "train_floor": 36.0, "wins": 9, "stats": {"policy_loss": 0.0003, "value_loss": 23.0803, "entropy": 0.4229, "approx_kl": 0.00308}, "seconds": 56.1}
+{"stage": "ppo", "update": 39, "steps": 2987, "train_floor": 30.5, "wins": 3, "stats": {"policy_loss": -0.0036, "value_loss": 11.4662, "entropy": 0.4505, "approx_kl": 0.00482}, "seconds": 58.1}
+{"stage": "ppo", "update": 40, "steps": 3139, "train_floor": 32.3, "wins": 3, "stats": {"policy_loss": 0.0063, "value_loss": 10.3838, "entropy": 0.4623, "approx_kl": 0.00478}, "seconds": 82.8}
+{"stage": "eval", "update": 40, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 35.86, "act1_rate": 0.84, "act2_rate": 0.42, "act3_rate": 0.22, "heart_win_rate": 0.1}}
+{"stage": "ppo", "update": 41, "steps": 2896, "train_floor": 29.3, "wins": 4, "stats": {"policy_loss": -0.0035, "value_loss": 13.2973, "entropy": 0.4704, "approx_kl": 0.00453}, "seconds": 91.5}
+{"stage": "ppo", "update": 42, "steps": 3027, "train_floor": 31.6, "wins": 8, "stats": {"policy_loss": -0.0017, "value_loss": 21.4974, "entropy": 0.4747, "approx_kl": 0.00477}, "seconds": 67.2}
+{"stage": "ppo", "update": 43, "steps": 3148, "train_floor": 32.3, "wins": 5, "stats": {"policy_loss": -0.0089, "value_loss": 15.5232, "entropy": 0.4822, "approx_kl": 0.00516}, "seconds": 92.4}
+{"stage": "ppo", "update": 44, "steps": 2831, "train_floor": 29.0, "wins": 2, "stats": {"policy_loss": -0.0087, "value_loss": 8.0428, "entropy": 0.5007, "approx_kl": 0.00646}, "seconds": 96.9}
+{"stage": "ppo", "update": 45, "steps": 3302, "train_floor": 34.7, "wins": 7, "stats": {"policy_loss": -0.0081, "value_loss": 19.3748, "entropy": 0.5128, "approx_kl": 0.00523}, "seconds": 122.5}
+{"stage": "ppo", "update": 46, "steps": 3018, "train_floor": 31.3, "wins": 4, "stats": {"policy_loss": 0.0001, "value_loss": 14.0862, "entropy": 0.522, "approx_kl": 0.00462}, "seconds": 60.2}
+{"stage": "ppo", "update": 47, "steps": 3345, "train_floor": 35.4, "wins": 7, "stats": {"policy_loss": -0.0042, "value_loss": 18.6318, "entropy": 0.497, "approx_kl": 0.00549}, "seconds": 65.8}
+{"stage": "ppo", "update": 48, "steps": 3502, "train_floor": 36.0, "wins": 8, "stats": {"policy_loss": -0.0075, "value_loss": 20.0253, "entropy": 0.4998, "approx_kl": 0.00463}, "seconds": 87.9}
+{"stage": "ppo", "update": 49, "steps": 3150, "train_floor": 33.7, "wins": 8, "stats": {"policy_loss": -0.0014, "value_loss": 22.2861, "entropy": 0.5157, "approx_kl": 0.00268}, "seconds": 41.8}
+{"stage": "ppo", "update": 50, "steps": 3126, "train_floor": 32.7, "wins": 5, "stats": {"policy_loss": -0.0065, "value_loss": 15.7377, "entropy": 0.5316, "approx_kl": 0.005}, "seconds": 65.1}
+{"stage": "eval", "update": 50, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 35.1, "act1_rate": 0.82, "act2_rate": 0.4, "act3_rate": 0.24, "heart_win_rate": 0.12}}
+{"stage": "ppo", "update": 51, "steps": 2980, "train_floor": 31.0, "wins": 6, "stats": {"policy_loss": -0.0057, "value_loss": 18.7385, "entropy": 0.5744, "approx_kl": 0.00448}, "seconds": 58.9}
+{"stage": "ppo", "update": 52, "steps": 2960, "train_floor": 31.5, "wins": 6, "stats": {"policy_loss": -0.0072, "value_loss": 17.1276, "entropy": 0.5567, "approx_kl": 0.00389}, "seconds": 56.8}
+{"stage": "ppo", "update": 53, "steps": 2781, "train_floor": 29.1, "wins": 2, "stats": {"policy_loss": -0.0077, "value_loss": 9.6627, "entropy": 0.5471, "approx_kl": 0.00318}, "seconds": 51.5}
+{"stage": "ppo", "update": 54, "steps": 3251, "train_floor": 33.6, "wins": 10, "stats": {"policy_loss": -0.0073, "value_loss": 25.5057, "entropy": 0.5389, "approx_kl": 0.00406}, "seconds": 73.3}
+{"stage": "ppo", "update": 55, "steps": 2963, "train_floor": 30.3, "wins": 5, "stats": {"policy_loss": -0.0023, "value_loss": 14.8425, "entropy": 0.5595, "approx_kl": 0.00382}, "seconds": 65.2}
+{"stage": "ppo", "update": 56, "steps": 2989, "train_floor": 30.8, "wins": 6, "stats": {"policy_loss": -0.0052, "value_loss": 17.0091, "entropy": 0.5567, "approx_kl": 0.00304}, "seconds": 67.6}
+{"stage": "ppo", "update": 57, "steps": 2770, "train_floor": 29.5, "wins": 9, "stats": {"policy_loss": -0.007, "value_loss": 27.018, "entropy": 0.5598, "approx_kl": 0.00272}, "seconds": 65.4}
+{"stage": "ppo", "update": 58, "steps": 3265, "train_floor": 34.2, "wins": 5, "stats": {"policy_loss": -0.0035, "value_loss": 15.0686, "entropy": 0.5512, "approx_kl": 0.00247}, "seconds": 59.7}
+{"stage": "ppo", "update": 59, "steps": 3238, "train_floor": 33.4, "wins": 5, "stats": {"policy_loss": -0.0057, "value_loss": 14.7505, "entropy": 0.5659, "approx_kl": 0.00281}, "seconds": 46.1}
+{"stage": "ppo", "update": 60, "steps": 3131, "train_floor": 32.7, "wins": 3, "stats": {"policy_loss": -0.0062, "value_loss": 10.6399, "entropy": 0.5481, "approx_kl": 0.00256}, "seconds": 39.0}
+{"stage": "eval", "update": 60, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 39.38, "act1_rate": 0.88, "act2_rate": 0.5, "act3_rate": 0.38, "heart_win_rate": 0.12}}
+{"stage": "ppo", "update": 61, "steps": 3180, "train_floor": 34.5, "wins": 7, "stats": {"policy_loss": -0.0072, "value_loss": 20.7102, "entropy": 0.5448, "approx_kl": 0.00283}, "seconds": 67.0}
+{"stage": "ppo", "update": 62, "steps": 3340, "train_floor": 35.6, "wins": 8, "stats": {"policy_loss": -0.0061, "value_loss": 19.6386, "entropy": 0.5309, "approx_kl": 0.00244}, "seconds": 66.3}
+{"stage": "ppo", "update": 63, "steps": 3145, "train_floor": 33.4, "wins": 7, "stats": {"policy_loss": -0.0031, "value_loss": 18.6527, "entropy": 0.5618, "approx_kl": 0.0023}, "seconds": 69.9}
+{"stage": "ppo", "update": 64, "steps": 2640, "train_floor": 27.7, "wins": 1, "stats": {"policy_loss": -0.0058, "value_loss": 5.6841, "entropy": 0.5827, "approx_kl": 0.00296}, "seconds": 67.1}
+{"stage": "ppo", "update": 65, "steps": 3144, "train_floor": 34.4, "wins": 5, "stats": {"policy_loss": -0.0069, "value_loss": 16.8732, "entropy": 0.5266, "approx_kl": 0.00248}, "seconds": 86.2}
+{"stage": "ppo", "update": 66, "steps": 2850, "train_floor": 29.9, "wins": 4, "stats": {"policy_loss": -0.0053, "value_loss": 13.8036, "entropy": 0.5232, "approx_kl": 0.00219}, "seconds": 75.1}
+{"stage": "ppo", "update": 67, "steps": 3248, "train_floor": 35.0, "wins": 11, "stats": {"policy_loss": -0.0046, "value_loss": 27.1853, "entropy": 0.5129, "approx_kl": 0.00211}, "seconds": 90.0}
+{"stage": "ppo", "update": 68, "steps": 3334, "train_floor": 34.9, "wins": 6, "stats": {"policy_loss": -0.0111, "value_loss": 16.5812, "entropy": 0.5187, "approx_kl": 0.00234}, "seconds": 85.5}
+{"stage": "ppo", "update": 69, "steps": 3316, "train_floor": 34.7, "wins": 5, "stats": {"policy_loss": -0.005, "value_loss": 14.453, "entropy": 0.5191, "approx_kl": 0.0013}, "seconds": 82.9}
+{"stage": "ppo", "update": 70, "steps": 3095, "train_floor": 32.7, "wins": 4, "stats": {"policy_loss": -0.0061, "value_loss": 13.7297, "entropy": 0.5452, "approx_kl": 0.00296}, "seconds": 78.4}
+{"stage": "eval", "update": 70, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 38.18, "act1_rate": 0.94, "act2_rate": 0.46, "act3_rate": 0.32, "heart_win_rate": 0.12}}
+{"stage": "ppo", "update": 71, "steps": 3295, "train_floor": 34.7, "wins": 4, "stats": {"policy_loss": -0.0045, "value_loss": 12.7247, "entropy": 0.5008, "approx_kl": 0.00156}, "seconds": 82.2}
+{"stage": "ppo", "update": 72, "steps": 3124, "train_floor": 32.1, "wins": 2, "stats": {"policy_loss": -0.0038, "value_loss": 8.6009, "entropy": 0.5231, "approx_kl": 0.00161}, "seconds": 66.5}
+{"stage": "ppo", "update": 73, "steps": 3145, "train_floor": 33.2, "wins": 2, "stats": {"policy_loss": -0.0021, "value_loss": 9.3755, "entropy": 0.5162, "approx_kl": 0.0012}, "seconds": 70.4}
+{"stage": "ppo", "update": 74, "steps": 3052, "train_floor": 32.1, "wins": 5, "stats": {"policy_loss": -0.0035, "value_loss": 15.6186, "entropy": 0.5085, "approx_kl": 0.00211}, "seconds": 70.2}
+{"stage": "ppo", "update": 75, "steps": 3227, "train_floor": 33.4, "wins": 9, "stats": {"policy_loss": -0.0031, "value_loss": 22.735, "entropy": 0.4873, "approx_kl": 0.00115}, "seconds": 87.3}
+{"stage": "ppo", "update": 76, "steps": 3386, "train_floor": 35.2, "wins": 9, "stats": {"policy_loss": -0.0041, "value_loss": 21.5434, "entropy": 0.4865, "approx_kl": 0.00113}, "seconds": 85.4}
+{"stage": "ppo", "update": 77, "steps": 3382, "train_floor": 35.0, "wins": 8, "stats": {"policy_loss": -0.0032, "value_loss": 20.4616, "entropy": 0.4735, "approx_kl": 0.00096}, "seconds": 76.8}
+{"stage": "ppo", "update": 78, "steps": 3381, "train_floor": 35.8, "wins": 10, "stats": {"policy_loss": -0.005, "value_loss": 25.5183, "entropy": 0.4568, "approx_kl": 0.00134}, "seconds": 78.7}
+{"stage": "ppo", "update": 79, "steps": 3029, "train_floor": 32.2, "wins": 6, "stats": {"policy_loss": -0.0017, "value_loss": 17.53, "entropy": 0.5007, "approx_kl": 0.0012}, "seconds": 63.3}
+{"stage": "ppo", "update": 80, "steps": 3440, "train_floor": 36.0, "wins": 9, "stats": {"policy_loss": -0.0049, "value_loss": 22.9967, "entropy": 0.4568, "approx_kl": 0.00136}, "seconds": 79.9}
+{"stage": "eval", "update": 80, "eval": {"mode": "rl", "seeds": 50, "mean_floor": 41.5, "act1_rate": 0.96, "act2_rate": 0.56, "act3_rate": 0.44, "heart_win_rate": 0.12}}

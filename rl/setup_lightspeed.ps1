@@ -117,6 +117,79 @@ if ($bcText -match 'auto a = std::move\(actionQueue\.popFront\(\)\);\r?\n\s*a\(\
     Set-Content -Path $bcCpp -Value $bcText -Encoding UTF8 -NoNewline
 }
 
+# Upgrade BattleScumSearcher2 combat AI (biased playout ordering, no Fairy discard, Heart/loss eval, UCB norm).
+$searcherCpp = Join-Path $ExternalDir "src\sim\search\BattleScumSearcher2.cpp"
+$searcherText = Get-Content -Path $searcherCpp -Raw -Encoding UTF8
+if ($searcherText -notmatch "isMajorFight") {
+    Write-Host "Patching BattleScumSearcher2.cpp with upgraded Boss/Heart combat search..." -ForegroundColor Yellow
+    $searcherText = $searcherText -replace 'double evalRange = bestActionValue - minActionValue;\r?\n\s*qualityValue = avgEvaluation / evalRange;', "double evalRange = std::max(1e-6, bestActionValue - minActionValue);`n        qualityValue = (avgEvaluation - minActionValue) / evalRange;"
+    $searcherText = $searcherText -replace '(?s)void search::BattleScumSearcher2::playoutRandom\(BattleContext &state, std::vector<Action> &actionStack\) \{.*?\r?\n\}', @'
+void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vector<Action> &actionStack) {
+    Node tempNode; // temp
+    const bool isHeart = state.encounter == MonsterEncounter::THE_HEART;
+    const bool isMajorFight = isHeart || isBossEncounter(state.encounter) || state.encounter == MonsterEncounter::SHIELD_AND_SPEAR;
+    while (!isTerminalState(state)) {
+        ++simulationIdx;
+        enumerateActionsForNode(tempNode, state);
+        if (tempNode.edges.empty()) {
+            std::cerr << state.seed << " " << simulationIdx << std::endl;
+            std::cerr << state.monsters.arr[0].getName() << " " << state.floorNum << " " << monsterEncounterStrings[static_cast<int>(state.encounter)] << std::endl;
+            assert(false);
+        }
+
+        const int totalEdges = static_cast<int>(tempNode.edges.size());
+        int selectedIdx = 0;
+        if (totalEdges > 1 && state.inputState == InputState::PLAYER_NORMAL) {
+            int cardCount = 0;
+            while (cardCount < totalEdges && tempNode.edges[cardCount].action.getActionType() == ActionType::CARD) {
+                ++cardCount;
+            }
+            int potionEnd = cardCount;
+            while (potionEnd < totalEdges && tempNode.edges[potionEnd].action.getActionType() == ActionType::POTION) {
+                ++potionEnd;
+            }
+            const int potionCount = potionEnd - cardCount;
+            const int roll = std::uniform_int_distribution<int>(0, 99)(randGen);
+            const int potionChance = potionCount > 0 ? (isHeart ? 20 : (isMajorFight ? 10 : 2)) : 0;
+            if (potionChance > 0 && roll < potionChance) {
+                selectedIdx = cardCount + std::uniform_int_distribution<int>(0, potionCount - 1)(randGen);
+            } else if (cardCount > 0 && roll < 97) {
+                auto cdist = std::uniform_int_distribution<int>(0, cardCount - 1);
+                selectedIdx = std::min(cdist(randGen), cdist(randGen));
+            } else {
+                selectedIdx = totalEdges - 1;
+            }
+        } else if (totalEdges > 1) {
+            selectedIdx = std::uniform_int_distribution<int>(0, totalEdges - 1)(randGen);
+        }
+
+        const auto action = tempNode.edges[selectedIdx].action;
+        actionStack.push_back(action);
+        action.execute(state);
+        tempNode.edges.clear();
+    }
+}
+'@
+    $searcherText = $searcherText -replace 'if \(p == Potion::FAIRY_POTION\) \{\r?\n\s*node\.edges\.push_back\(\{Action\(ActionType::POTION, pIdx, -1\)\}\);\r?\n\s*continue;\r?\n\s*\}', "if (p == Potion::FAIRY_POTION) {`n            continue;`n        }"
+    $searcherText = $searcherText -replace '(?s)double search::BattleScumSearcher2::evaluateEndState\(const BattleContext &bc\) \{.*?\r?\n\}', @'
+double search::BattleScumSearcher2::evaluateEndState(const BattleContext &bc) {
+    const bool isHeart = bc.encounter == MonsterEncounter::THE_HEART;
+    double potionScore = isHeart ? 0.0 : (bc.potionCount * 4.0);
+
+    if (bc.outcome == Outcome::PLAYER_VICTORY) {
+        return 100.0 * (35.0 + bc.player.curHp + potionScore - (bc.turn * 0.01));
+    } else {
+        const bool couldHaveSpikers = bc.encounter == MonsterEncounter::THREE_SHAPES || bc.encounter == MonsterEncounter::FOUR_SHAPES;
+        double energyPenalty = bc.energyWasted * -0.2 * (couldHaveSpikers ? 0 : 1);
+        double drawBonus = bc.cardsDrawn * 0.03;
+        double aliveScore = bc.monsters.monstersAlive * -2.0;
+        return (1.0 - getNonMinionMonsterCurHpRatio(bc)) * 18.0 + aliveScore + energyPenalty + drawBonus + (bc.turn * 0.75);
+    }
+}
+'@
+    Set-Content -Path $searcherCpp -Value $searcherText -Encoding UTF8 -NoNewline
+}
+
 # Inject Route A RL C++ bindings into bindings/slaythespire.cpp (idempotent).
 $bindingCpp = Join-Path $ExternalDir "bindings\slaythespire.cpp"
 $rlHeader = (Resolve-Path .\rl\lightspeed_rl_bindings.hpp).Path -replace '\\', '/'
@@ -151,7 +224,8 @@ if (-not $hasCl) {
     $cmakeArgs += @(
         "-G", "Ninja",
         "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
-        "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++"
+        "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++",
+        "-DPYBIND11_STRIP=OFF"
     )
 }
 
