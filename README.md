@@ -14,18 +14,22 @@ Python 入口为 `python agent.py` 或 `python agent.py play [参数]`。启动�
 
 ### 四职业统一启动入口
 
-Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观者通过 `--character` 自动路由到本地原生战斗求解器（`sts1-engine-solver`）+ 强化后的四职业局外策略（默认加载 `policies/heart-expanded.json`）。也可以直接双击 `PlayCharacter.cmd` 在菜单里选职业，或传入职业名：
+Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观者通过 `--character` 自动路由到本地策略与混合战斗系统（默认 `--combat-backend hybrid`：**局内优先使用无求解器本地/神经战斗 AI，仅在 Boss、第四幕、高危精英、斩杀/高额来袭伤害或复杂大牌手牌回合才自动升级到原生求解器**；若求解器 Companion 未开启，则自动回退到纯本地 AI 完成战斗）。
+
+双击 `PlayCharacter.cmd` 在菜单里选职业（1-4）或直接传入职业名；如果本地桥接（8766 端口）尚未运行，猎手 / 机器人 / 观者也会像铁甲战士一样**自动启动 Mod 版杀戮尖塔**并自动开局：
 
 ```powershell
-.\PlayCharacter.cmd                                             # 交互式选择 1-4 职业
-.\PlayCharacter.cmd silent                                      # 直接启动静默猎手
+.\PlayCharacter.cmd                                             # 交互式选择 1-4 职业（均支持自动启动游戏）
+.\PlayCharacter.cmd silent                                      # 直接启动静默猎手（混合战斗，默认自动拉起 ModTheSpire）
 .\.venv\Scripts\python.exe agent.py play --character ironclad   # 铁甲战士 → Apotheosis (pi3c10)
-.\.venv\Scripts\python.exe agent.py play --character silent     # 静默猎手 → 原生求解器 + 四职业局外策略
-.\.venv\Scripts\python.exe agent.py play --character defect     # 故障机器人 → 原生求解器 + 四职业局外策略
-.\.venv\Scripts\python.exe agent.py play --character watcher    # 观者 → 原生求解器 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character silent     # 静默猎手 → 混合战斗 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character defect     # 故障机器人 → 混合战斗 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character watcher    # 观者 → 混合战斗 + 四职业局外策略
+.\.venv\Scripts\python.exe agent.py play --character silent --combat-backend local   # 纯无求解器本地战斗
+.\.venv\Scripts\python.exe agent.py play --character ironclad --combat-backend hybrid # 用自研 RL + CombatNet 打铁甲战士
 ```
 
-运行猎手 / 机器人 / 观者前需先启动启用了 BaseMod、CommunicationMod、STS1 Engine Solver 与 Companion 的 Mod 版游戏；停在主菜单时脚本会自动开一局 A20（也支持 `--seed`、`--ascension`、`--record`）。
+支持 `--seed`、`--ascension`、`--record`、`--combat-backend hybrid|local|engine`、`--combat-model` 与 `--no-launch`（禁用自动拉起 ModTheSpire）。首次使用猎手 / 机器人 / 观者前，确认已运行 `setup_windows.py` 使 CommunicationMod 的 `runAtGameStart=true`。
 
 ### 在另一台 Windows 电脑安装
 
@@ -119,9 +123,20 @@ Apotheosis 上游目前仅发布了铁甲战士权重；猎手、机器人与观
 
 跳过卡牌奖励后，即使奖励列表仍显示这项卡牌，自动接管也会领取其他可领取奖励再继续。
 
-### 局内战斗由原生引擎求解
+### 局内战斗：无求解器优先 + 复杂局面自动升级求解器（`hybrid`）
 
-`autoplay` 和 MCP 的 `solve_combat` 都使用游戏内计算器。请在同一次 ModTheSpire 启动中启用 **STS1 Engine Solver 1.0.25**、**STS1 Agent Engine Companion 0.1.5**、BaseMod 和所选的 Communication Mod。战斗期间桥接只读，出牌、用药、选目标和结束回合都由计算器执行。战斗结算后，自动接管继续处理奖励。工具箱开场三选一由计算器自带的启发式选择，牌进入手牌后再开始战斗搜索。[对应计算器源码](https://github.com/zck070718/sts1-engine-solver/tree/8176964)
+`agent.py play`（非 Apotheosis 职业）、`agent.py autoplay` 与 `evaluate.py` 均默认采用 `--combat-backend hybrid`：
+- **常规道中小怪战**：由 `combat_policy.py`（四职业无求解器战术策略）或已训练的神经战斗策略 `CombatNet`（`policies/rl_combat_ironclad.pt`，在铁甲战士对局中自动加载）直接通过 `game_bridge.py` 逐张出牌与用药，零搜索延迟。
+- **复杂/高危局面自动升级求解器**：当 `should_escalate_to_solver` 检测到 Boss/第四幕、高危精英、致命/高额来袭伤害、8+ 手牌复杂连招、枯枝腐化或混乱眼复杂回合时，自动切换给游戏内 **STS1 Engine Solver + Companion（8767 端口）** 精确搜索；如果未安装或未启用 Companion，则无缝回退回本地战斗 AI 继续完成该场战斗。
+- 可显式指定 `--combat-backend local`（全程纯无求解器）或 `--combat-backend engine`（全程交由原生计算器）。
+
+训练自己的无求解器神经战斗模型 `CombatNet`（专家蒸馏 + 无求解器 PPO）：
+
+```powershell
+.\.venv\Scripts\python.exe -m rl.train_combat --harvest-runs 200 --distill-epochs 14 --ppo-updates 40 --out policies/rl_combat_ironclad.pt
+```
+
+如需启用原生求解器作为 `hybrid` 升级后端或 `engine` 模式，请在同一次 ModTheSpire 启动中启用 **STS1 Engine Solver 1.0.25**、**STS1 Agent Engine Companion**、BaseMod 和所选的 Communication Mod（自动拉起模式会自动检测并加载 `mods/` 目录中的 solver JAR）。工具箱开场三选一由计算器自带的启发式选择，牌进入手牌后再开始战斗搜索。[对应计算器源码](https://github.com/zck070718/sts1-engine-solver/tree/8176964)
 
 求解器使用游戏正在运行的敌人、牌堆、药水、意图和原生结算，在副本上比较路线。请让 solver 的全局「药水」为允许，想参与搜索的瓶位也需设置为允许。求解器使用引擎里的牌序及随机数状态，和人类 NoSL 可见的信息范围有差异。求解超时、无法验证路线或遇到未支持的画面时，自动接管会暂停并报告原因。
 

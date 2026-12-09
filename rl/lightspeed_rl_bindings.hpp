@@ -11,6 +11,7 @@
 #include "constants/Relics.h"
 #include "game/GameContext.h"
 #include "game/Neow.h"
+#include "sim/search/BattleScumSearcher2.h"
 #include "sim/search/GameAction.h"
 #include "sim/search/ScumSearchAgent2.h"
 
@@ -260,17 +261,325 @@ inline py::dict rl_snapshot(const sts::GameContext &gc) {
     return snap;
 }
 
+inline py::dict card_instance_to_dict(const sts::CardInstance &c, const sts::BattleContext &bc) {
+    py::dict d;
+    d["id"] = sts::getCardStringId(c.id);
+    d["name"] = c.getName();
+    d["type"] = sts::cardTypeStrings[static_cast<int>(c.getType())];
+    d["upgrades"] = c.getUpgradeCount();
+    d["cost"] = c.isFreeToPlay(bc) ? 0 : static_cast<int>(c.costForTurn);
+    d["free_to_play_once"] = c.freeToPlayOnce;
+    d["is_playable"] = c.canUseOnAnyTarget(bc);
+    d["has_target"] = c.requiresTarget();
+    d["exhausts"] = c.doesExhaust();
+    d["ethereal"] = c.isEthereal();
+    return d;
+}
+
+inline py::list player_powers_list(const sts::Player &p) {
+    py::list out;
+    auto push = [&](const char *id, int amt) {
+        if (amt != 0) {
+            py::dict d;
+            d["id"] = id;
+            d["amount"] = amt;
+            out.append(d);
+        }
+    };
+    push("Strength", p.strength);
+    push("Dexterity", p.dexterity);
+    push("Artifact", p.artifact);
+    push("Focus", p.focus);
+    if (p.hasStatus<PlayerStatus::VULNERABLE>()) push("Vulnerable", p.getStatus<PlayerStatus::VULNERABLE>());
+    if (p.hasStatus<PlayerStatus::WEAK>()) push("Weakened", p.getStatus<PlayerStatus::WEAK>());
+    if (p.hasStatus<PlayerStatus::FRAIL>()) push("Frail", p.getStatus<PlayerStatus::FRAIL>());
+    if (p.hasStatus<PlayerStatus::INTANGIBLE>()) push("Intangible", p.getStatus<PlayerStatus::INTANGIBLE>());
+    if (p.hasStatus<PlayerStatus::CORRUPTION>()) push("Corruption", 1);
+    if (p.hasStatus<PlayerStatus::BARRICADE>()) push("Barricade", 1);
+    if (p.hasStatus<PlayerStatus::FEEL_NO_PAIN>()) push("Feel No Pain", p.getStatus<PlayerStatus::FEEL_NO_PAIN>());
+    if (p.hasStatus<PlayerStatus::DARK_EMBRACE>()) push("Dark Embrace", p.getStatus<PlayerStatus::DARK_EMBRACE>());
+    if (p.hasStatus<PlayerStatus::DEMON_FORM>()) push("Demon Form", p.getStatus<PlayerStatus::DEMON_FORM>());
+    if (p.hasStatus<PlayerStatus::METALLICIZE>()) push("Metallicize", p.getStatus<PlayerStatus::METALLICIZE>());
+    if (p.hasStatus<PlayerStatus::PLATED_ARMOR>()) push("Plated Armor", p.getStatus<PlayerStatus::PLATED_ARMOR>());
+    if (p.hasStatus<PlayerStatus::EVOLVE>()) push("Evolve", p.getStatus<PlayerStatus::EVOLVE>());
+    if (p.hasStatus<PlayerStatus::JUGGERNAUT>()) push("Juggernaut", p.getStatus<PlayerStatus::JUGGERNAUT>());
+    if (p.hasStatus<PlayerStatus::NO_DRAW>()) push("No Draw", 1);
+    if (p.hasStatus<PlayerStatus::CONFUSED>()) push("Confused", 1);
+    if (p.hasStatus<PlayerStatus::DOUBLE_TAP>()) push("Double Tap", p.getStatus<PlayerStatus::DOUBLE_TAP>());
+    if (p.hasStatus<PlayerStatus::RAGE>()) push("Rage", p.getStatus<PlayerStatus::RAGE>());
+    if (p.hasStatus<PlayerStatus::FLAME_BARRIER>()) push("Flame Barrier", p.getStatus<PlayerStatus::FLAME_BARRIER>());
+    if (p.hasStatus<PlayerStatus::RUPTURE>()) push("Rupture", p.getStatus<PlayerStatus::RUPTURE>());
+    if (p.hasStatus<PlayerStatus::BRUTALITY>()) push("Brutality", p.getStatus<PlayerStatus::BRUTALITY>());
+    if (p.hasStatus<PlayerStatus::COMBUST>()) push("Combust", p.getStatus<PlayerStatus::COMBUST>());
+    if (p.hasStatus<PlayerStatus::FIRE_BREATHING>()) push("Fire Breathing", p.getStatus<PlayerStatus::FIRE_BREATHING>());
+    return out;
+}
+
+inline py::list monster_powers_list(const sts::Monster &m) {
+    py::list out;
+    auto push = [&](const char *id, int amt) {
+        if (amt != 0) {
+            py::dict d;
+            d["id"] = id;
+            d["amount"] = amt;
+            out.append(d);
+        }
+    };
+    push("Strength", m.strength);
+    push("Vulnerable", m.vulnerable);
+    push("Weak", m.weak);
+    push("Artifact", m.artifact);
+    push("Poison", m.poison);
+    push("Metallicize", m.metallicize);
+    push("Plated Armor", m.platedArmor);
+    push("Regen", m.regen);
+    if (m.hasStatus<sts::MS::THORNS>()) push("Thorns", m.getStatus<sts::MS::THORNS>());
+    if (m.hasStatus<sts::MS::BEAT_OF_DEATH>()) push("BeatOfDeath", m.getStatus<sts::MS::BEAT_OF_DEATH>());
+    if (m.hasStatus<sts::MS::CURIOSITY>()) push("Curiosity", m.getStatus<sts::MS::CURIOSITY>());
+    if (m.hasStatus<sts::MS::INTANGIBLE>()) push("Intangible", m.getStatus<sts::MS::INTANGIBLE>());
+    if (m.hasStatus<sts::MS::RITUAL>()) push("Ritual", m.getStatus<sts::MS::RITUAL>());
+    if (m.id == sts::MonsterId::CORRUPT_HEART && m.uniquePower1 > 0) push("Invincible", m.uniquePower1);
+    return out;
+}
+
+inline py::dict battle_snapshot(const sts::BattleContext &bc) {
+    py::dict snap;
+    snap["floor"] = bc.floorNum;
+    snap["ascension"] = bc.ascension;
+    snap["turn"] = bc.turn;
+    snap["encounter"] = sts::monsterEncounterStrings[static_cast<int>(bc.encounter)];
+    snap["is_boss"] = sts::isBossEncounter(bc.encounter);
+    snap["outcome"] = static_cast<int>(bc.outcome);
+    snap["input_state"] = static_cast<int>(bc.inputState);
+    snap["is_card_select"] = (bc.inputState == sts::InputState::CARD_SELECT);
+
+    py::dict player;
+    player["current_hp"] = bc.player.curHp;
+    player["max_hp"] = bc.player.maxHp;
+    player["block"] = bc.player.block;
+    player["energy"] = bc.player.energy;
+    player["energy_per_turn"] = static_cast<int>(bc.player.energyPerTurn);
+    player["cards_played_this_turn"] = static_cast<int>(bc.player.cardsPlayedThisTurn);
+    player["powers"] = player_powers_list(bc.player);
+    snap["player"] = player;
+
+    py::list hand;
+    for (int i = 0; i < bc.cards.cardsInHand; ++i) {
+        hand.append(card_instance_to_dict(bc.cards.hand[i], bc));
+    }
+    snap["hand"] = hand;
+
+    py::dict piles;
+    piles["draw_pile"] = static_cast<int>(bc.cards.drawPile.size());
+    piles["discard_pile"] = static_cast<int>(bc.cards.discardPile.size());
+    piles["exhaust_pile"] = static_cast<int>(bc.cards.exhaustPile.size());
+    snap["pile_sizes"] = piles;
+
+    py::list monsters;
+    for (int i = 0; i < bc.monsters.monsterCount; ++i) {
+        const auto &m = bc.monsters.arr[i];
+        py::dict md;
+        md["id"] = (m.id == sts::MonsterId::CORRUPT_HEART) ? "CorruptHeart" : sts::monsterIdStrings[static_cast<int>(m.id)];
+        md["name"] = m.getName();
+        md["current_hp"] = m.curHp;
+        md["max_hp"] = m.maxHp;
+        md["block"] = m.block;
+        md["is_gone"] = m.isDeadOrEscaped();
+        md["half_dead"] = m.halfDead;
+        md["targetable"] = m.isTargetable();
+        if (m.isTargetable() && m.isAttacking()) {
+            auto dinfo = m.getMoveBaseDamage(bc);
+            md["intent"] = "ATTACK";
+            md["move_adjusted_damage"] = m.calculateDamageToPlayer(bc, dinfo.damage);
+            md["move_hits"] = std::max(1, dinfo.attackCount);
+        } else {
+            md["intent"] = "NONE";
+            md["move_adjusted_damage"] = -1;
+            md["move_hits"] = 0;
+        }
+        md["powers"] = monster_powers_list(m);
+        monsters.append(md);
+    }
+    snap["monsters"] = monsters;
+
+    py::list potions;
+    for (int i = 0; i < bc.potionCapacity; ++i) {
+        const auto p = bc.potions[i];
+        const bool empty = (p == sts::Potion::EMPTY_POTION_SLOT || p == sts::Potion::INVALID);
+        py::dict pd;
+        pd["id"] = empty ? "Potion Slot" : sts::potionIds[static_cast<int>(p)];
+        pd["name"] = empty ? "Potion Slot" : sts::getPotionName(p);
+        pd["can_use"] = !empty && (p != sts::Potion::FAIRY_POTION);
+        pd["requires_target"] = !empty && sts::potionRequiresTarget(p);
+        potions.append(pd);
+    }
+    snap["potions"] = potions;
+
+    // Enumerate exact legal battle actions using BattleScumSearcher2
+    py::list actions;
+    if (bc.outcome == sts::Outcome::UNDECIDED) {
+        sts::search::BattleScumSearcher2 enumerator(bc);
+        sts::search::BattleScumSearcher2::Node node;
+        enumerator.enumerateActionsForNode(node, bc);
+        for (const auto &edge : node.edges) {
+            const auto &a = edge.action;
+            py::dict ad;
+            ad["bits"] = a.bits;
+            const auto atype = a.getActionType();
+            ad["type"] = static_cast<int>(atype);
+            if (atype == sts::search::ActionType::CARD) {
+                ad["action"] = "play_card";
+                ad["index"] = a.getSourceIdx();
+                if (a.getSourceIdx() >= 0 && a.getSourceIdx() < bc.cards.cardsInHand && bc.cards.hand[a.getSourceIdx()].requiresTarget()) {
+                    ad["target"] = a.getTargetIdx();
+                }
+            } else if (atype == sts::search::ActionType::POTION) {
+                ad["action"] = "use_potion";
+                const int pIdx = a.getSourceIdx();
+                ad["index"] = pIdx;
+                if (pIdx >= 0 && pIdx < bc.potionCapacity && sts::potionRequiresTarget(bc.potions[pIdx])) {
+                    const int tgt = a.getTargetIdx();
+                    if (tgt >= 0) {
+                        ad["target"] = tgt;
+                    }
+                }
+            } else if (atype == sts::search::ActionType::END_TURN) {
+                ad["action"] = "end_turn";
+            } else {
+                ad["action"] = "select";
+                ad["index"] = a.getSelectIdx();
+            }
+            actions.append(ad);
+        }
+    }
+    snap["actions"] = actions;
+    return snap;
+}
+
+struct BattleSession {
+    sts::BattleContext bc;
+    bool exited = false;
+
+    explicit BattleSession(const sts::GameContext &gc) {
+        bc.player.cc = gc.cc;
+        bc.init(gc);
+    }
+
+    bool is_over() const {
+        return bc.outcome != sts::Outcome::UNDECIDED;
+    }
+
+    int outcome() const {
+        return static_cast<int>(bc.outcome);
+    }
+
+    py::dict snapshot() const {
+        return battle_snapshot(bc);
+    }
+
+    void step(std::uint32_t bits) {
+        if (bc.outcome != sts::Outcome::UNDECIDED) {
+            return;
+        }
+        sts::search::Action(bits).execute(bc);
+    }
+
+    void exit_to(sts::GameContext &gc) {
+        if (!exited) {
+            if (bc.outcome == sts::Outcome::UNDECIDED) {
+                bc.outcome = sts::Outcome::PLAYER_LOSS;
+                bc.player.curHp = 0;
+            }
+            bc.exitBattle(gc);
+            exited = true;
+        }
+    }
+};
+
 template <typename AgentClass, typename GcClass>
 void register_rl_bindings(py::module_ &m, AgentClass &agent, GcClass &gameContext) {
+    py::class_<BattleSession>(m, "BattleSession")
+        .def(py::init<const sts::GameContext &>())
+        .def("is_over", &BattleSession::is_over)
+        .def("outcome", &BattleSession::outcome)
+        .def("snapshot", &BattleSession::snapshot)
+        .def("step", &BattleSession::step)
+        .def("exit_to", &BattleSession::exit_to);
+
     agent.def("play_battle", [](sts::search::ScumSearchAgent2 &self, sts::GameContext &gc) {
         if (gc.outcome != sts::GameOutcome::UNDECIDED || gc.screenState != sts::ScreenState::BATTLE) {
             return;
         }
         sts::BattleContext bc;
+        bc.player.cc = gc.cc;
         bc.init(gc);
         self.playoutBattle(bc);
         bc.exitBattle(gc);
     }, "Run MCTS combat search for the current battle only and return control to Python.");
+
+    agent.def("play_battle_trace", [](sts::search::ScumSearchAgent2 &self, sts::GameContext &gc) {
+        py::list trace;
+        if (gc.outcome != sts::GameOutcome::UNDECIDED || gc.screenState != sts::ScreenState::BATTLE) {
+            return trace;
+        }
+        sts::BattleContext bc;
+        bc.player.cc = gc.cc;
+        bc.init(gc);
+        std::vector<sts::search::Action> bestActions;
+        int bestOutcomePlayerHp = -1;
+        while (bc.outcome == sts::Outcome::UNDECIDED) {
+            const std::int64_t simCount = sts::isBossEncounter(bc.encounter)
+                ? static_cast<std::int64_t>(self.bossSimulationMultiplier * self.simulationCountBase)
+                : static_cast<std::int64_t>(self.simulationCountBase);
+            sts::search::BattleScumSearcher2 searcher(bc);
+            searcher.search(simCount);
+            if (searcher.outcomePlayerHp > bestOutcomePlayerHp) {
+                bestActions = std::vector<sts::search::Action>(
+                    searcher.bestActionSequence.rbegin(),
+                    searcher.bestActionSequence.rend()
+                );
+                bestOutcomePlayerHp = searcher.outcomePlayerHp;
+            }
+            if (bestOutcomePlayerHp > 0) {
+                for (int i = 0; i < self.stepsWithSolution && !bestActions.empty() && bc.outcome == sts::Outcome::UNDECIDED; ++i) {
+                    auto act = bestActions.back();
+                    bestActions.pop_back();
+                    if (bc.inputState == sts::InputState::PLAYER_NORMAL) {
+                        py::dict row;
+                        row["snapshot"] = battle_snapshot(bc);
+                        row["chosen_bits"] = act.bits;
+                        trace.append(row);
+                    }
+                    act.execute(bc);
+                }
+            } else {
+                const sts::search::BattleScumSearcher2::Node *curNode = &searcher.root;
+                for (int i = 0; i < self.stepsNoSolution && bc.outcome == sts::Outcome::UNDECIDED; ++i) {
+                    std::int64_t maxSims = -1;
+                    const sts::search::BattleScumSearcher2::Edge *maxEdge = nullptr;
+                    for (const auto &edge : curNode->edges) {
+                        if (edge.node.simulationCount > maxSims) {
+                            maxSims = edge.node.simulationCount;
+                            maxEdge = &edge;
+                        }
+                    }
+                    if (maxEdge == nullptr) {
+                        break;
+                    }
+                    if (bc.inputState == sts::InputState::PLAYER_NORMAL) {
+                        py::dict row;
+                        row["snapshot"] = battle_snapshot(bc);
+                        row["chosen_bits"] = maxEdge->action.bits;
+                        trace.append(row);
+                    }
+                    maxEdge->action.execute(bc);
+                    curNode = &maxEdge->node;
+                }
+            }
+        }
+        bc.exitBattle(gc);
+        return trace;
+    }, "Run MCTS combat search on the current battle and return expert (snapshot, chosen_bits) pairs.");
 
     gameContext.def("rl_snapshot", &rl_snapshot, "Return structured out-of-combat snapshot and legal actions.");
     gameContext.def("rl_execute_action", [](sts::GameContext &gc, std::uint32_t bits) {

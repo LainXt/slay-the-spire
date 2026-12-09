@@ -236,6 +236,10 @@ def main():
     parser.add_argument("--heart", type=Path, default=default_heart if default_heart.is_file() else None,
                         help="Override A20 card, campfire, and boss-relic weights.")
     parser.add_argument("--rl-model", type=Path, help="Optional Route A PyTorch checkpoint for out-of-combat decisions.")
+    parser.add_argument("--combat-backend", choices=("hybrid", "local", "engine"), default="hybrid",
+                        help="Combat backend: 'hybrid' uses local AI first and escalates complex/boss/lethal fights to solver (default); also supports 'local' and 'engine'.")
+    parser.add_argument("--combat-model", type=Path, default=None,
+                        help="Optional trained neural CombatNet checkpoint for local combat.")
     parser.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl")
     parser.add_argument("--max-actions", type=int, default=3000)
     args = parser.parse_args()
@@ -255,14 +259,22 @@ def main():
         parser.error(f'Invalid seed code(s): {", ".join(bad)}')
 
     character = args.character if args.character in VALID_CHARACTERS else normalize_character(args.character)
-    client = Client(args.port)
-    engine = EngineCombat(args.engine_port, args.combat_timeout)
+    allow_local_combat = args.combat_backend in {"local", "hybrid"}
+    client = Client(args.port, allow_combat=allow_local_combat)
+    engine = None if args.combat_backend == "local" else EngineCombat(args.engine_port, args.combat_timeout)
     models = load_policies(args.policy_dir, args.heart)
     expert = load_expert(args.policy_dir, args.expert_mode)
     rl_policy = None
     if args.rl_model is not None:
         from rl.policy import load_rl_policy
         rl_policy = load_rl_policy(args.rl_model)
+    combat_net = None
+    if allow_local_combat:
+        default_cm = DEFAULT_POLICY_DIR / "rl_combat_ironclad.pt"
+        cm_path = args.combat_model or (default_cm if character == "IRONCLAD" and default_cm.is_file() else None)
+        if cm_path is not None and cm_path.is_file():
+            from rl.combat_net import load_combat_policy
+            combat_net = load_combat_policy(cm_path)
 
     def run_autoplay(trace_path):
         return autoplay(
@@ -275,6 +287,8 @@ def main():
             trace=trace_path,
             unattended=True,
             rl_policy=rl_policy,
+            combat_backend=args.combat_backend,
+            combat_net=combat_net,
         )
 
     try:

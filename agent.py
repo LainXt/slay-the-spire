@@ -4,6 +4,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 from time import monotonic, sleep
@@ -11,7 +13,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
+import zipfile
 
+from combat_policy import choose_combat_action, should_escalate_to_solver
 from decision import is_combat
 from engine_combat import DEFAULT_ENGINE_PORT, CombatStopped, EngineCombat, EngineError
 from expert_policy import load_expert
@@ -24,10 +28,11 @@ class ClientError(Exception):
 
 
 class Client:
-    def __init__(self, port, record=None):
+    def __init__(self, port, record=None, allow_combat=False):
         self.base = f"http://{HOST}:{port}"
         self.opener = build_opener(ProxyHandler({}))
         self.record = record
+        self.allow_combat = allow_combat
 
     def request(self, path, payload=None):
         headers = {}
@@ -50,7 +55,13 @@ class Client:
             raise ClientError(f"Bridge unavailable at {self.base}. Check CommunicationMod and the port.") from error
 
     def get_state(self, full=False):
-        return self.request("/state?full=1" if full else "/state")
+        params = []
+        if full:
+            params.append("full=1")
+        if self.allow_combat:
+            params.append("combat=1")
+        suffix = ("?" + "&".join(params)) if params else ""
+        return self.request("/state" + suffix)
 
     def start(self, character, ascension, seed=None):
         return self.request("/start", {"character": character, "ascension": ascension, "seed": seed})
@@ -59,6 +70,8 @@ class Client:
         payload = {
             "state_id": state_id, "action": action, "index": index, "target": target,
         }
+        if self.allow_combat:
+            payload["allow_combat"] = True
         if self.record is None:
             return self.request("/action", payload)
 
@@ -86,8 +99,8 @@ def card_reward_indices(state):
                 or (action["index"] < len(rewards) and rewards[action["index"]].get("reward_type") == "CARD"))]
 
 
-def autoplay(client, models, limit, stop_on_reward, expert=None, combat_engine=None, trace=None, unattended=False, rl_policy=None):
-    if combat_engine is None:
+def autoplay(client, models, limit, stop_on_reward, expert=None, combat_engine=None, trace=None, unattended=False, rl_policy=None, combat_backend="engine", combat_net=None):
+    if combat_backend in {"engine", "hybrid"} and combat_engine is None:
         combat_engine = EngineCombat()
     state = client.get_state()
     attempt = uuid4().hex
@@ -109,6 +122,7 @@ def autoplay(client, models, limit, stop_on_reward, expert=None, combat_engine=N
     stalled = None
     combat_history = []
     act_retries = 0
+    hybrid_fallback_floor = None
     while steps < limit:
         screen = state.get("screen_type")
         if not state["in_game"] or screen == "GAME_OVER" or (stop_on_reward and screen == "COMBAT_REWARD"):
@@ -124,11 +138,76 @@ def autoplay(client, models, limit, stop_on_reward, expert=None, combat_engine=N
             state = client.get_state()
             continue
         if is_combat(state):
-            print(f'{steps + 1}. Floor {state["floor"]} | engine | combat handoff', flush=True)
+            use_local_step = combat_backend == "local"
+            escalate_reason = None
+            if combat_backend == "hybrid":
+                if hybrid_fallback_floor == state.get("floor"):
+                    use_local_step = True
+                else:
+                    escalate, escalate_reason = should_escalate_to_solver(state)
+                    use_local_step = not escalate
+            if use_local_step:
+                selected_combat = choose_combat_action(state, combat_net=combat_net)
+                if selected_combat is None:
+                    if not state.get("actions"):
+                        if monotonic() - idle_since >= REPLY_TIMEOUT:
+                            if unattended:
+                                stalled = f"combat_idle: {screen}"
+                                break
+                            print(f"No combat actions on {screen} for {REPLY_TIMEOUT}s. Autoplay paused.", flush=True)
+                            break
+                        sleep(.25)
+                        state = client.get_state()
+                        continue
+                    stalled = f"combat_decision: {screen}"
+                    if unattended:
+                        break
+                    print(f"No local combat choice on {screen}. Autoplay paused.", flush=True)
+                    break
+                choice, source = selected_combat
+                payload = {field: choice[field] for field in ACTION_FIELDS if field in choice}
+                hp_before = state.get("current_hp")
+                try:
+                    next_state = client.act(state["state_id"], **payload)
+                except ClientError as error:
+                    msg = str(error).lower()
+                    if act_retries < 2 and any(k in msg for k in ("too long", "expired", "changed")):
+                        act_retries += 1
+                        state = client.get_state()
+                        idle_since = monotonic()
+                        continue
+                    raise
+                act_retries = 0
+                steps += 1
+                print(f'{steps}. Floor {state.get("floor", 0)} | {source} | {choice["token"]}', flush=True)
+                log("choice", state, action=payload, token=choice["token"], source=source)
+                if not is_combat(next_state):
+                    hp_after = next_state.get("current_hp")
+                    if isinstance(hp_before, (int, float)) and isinstance(hp_after, (int, float)):
+                        combat_history.append({
+                            "act": state.get("act", 1),
+                            "floor": state.get("floor", 0),
+                            "room_type": state.get("room_type"),
+                            "hp_loss": max(0, hp_before - hp_after),
+                        })
+                state = next_state
+                idle_since = monotonic()
+                continue
+            tag = f"hybrid->engine ({escalate_reason})" if combat_backend == "hybrid" else "engine"
+            print(f'{steps + 1}. Floor {state["floor"]} | {tag} | combat handoff', flush=True)
             started = monotonic()
             try:
                 following = solve_fight(client, state, combat_engine)
             except (ClientError, EngineError) as error:
+                if combat_backend == "hybrid":
+                    print(
+                        f'   Floor {state["floor"]} | hybrid | solver unavailable/stopped ({error}); falling back to local combat AI.',
+                        flush=True,
+                    )
+                    hybrid_fallback_floor = state.get("floor")
+                    state = client.get_state()
+                    idle_since = monotonic()
+                    continue
                 log("combat_pause", state, error=str(error), seconds=round(monotonic() - started, 2))
                 if state.get("seed") is None or not state.get("class"):
                     raise
@@ -517,34 +596,259 @@ def play_apotheosis(options):
             return 130
 
 
+def _steam_library_roots():
+    roots = []
+    candidates = [
+        Path("C:/Program Files (x86)/Steam"),
+        Path("C:/Program Files/Steam"),
+        Path("D:/steam"),
+        Path("D:/Steam"),
+        Path("D:/SteamLibrary"),
+        Path("E:/SteamLibrary"),
+        Path.home() / ".local/share/Steam",
+        Path.home() / "Library/Application Support/Steam",
+    ]
+    seen = set()
+    for base in candidates:
+        if not base.exists():
+            continue
+        key = str(base).casefold()
+        if key not in seen:
+            seen.add(key)
+            roots.append(base)
+        vdf = base / "steamapps" / "libraryfolders.vdf"
+        if vdf.is_file():
+            try:
+                text = vdf.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for match in re.findall(r'"path"\s+"([^"]+)"', text):
+                lib = Path(match.replace("\\\\", "\\"))
+                lib_key = str(lib).casefold()
+                if lib.exists() and lib_key not in seen:
+                    seen.add(lib_key)
+                    roots.append(lib)
+    return roots
+
+
+def discover_modthespire_paths():
+    """Locate Slay the Spire game_dir, bundled Java, and ModTheSpire.jar for auto-launch."""
+    game_dir = Path(os.environ["STS_GAME_DIR"]) if os.environ.get("STS_GAME_DIR") else None
+    java = Path(os.environ["STS_JAVA"]) if os.environ.get("STS_JAVA") else None
+    modthespire = Path(os.environ["STS_MODTHESPIRE_JAR"]) if os.environ.get("STS_MODTHESPIRE_JAR") else None
+
+    install = os.environ.get("APOTHEOSIS_HOME")
+    if not install:
+        install = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Apotheosis"
+    game_json = Path(install).expanduser() / "game.json"
+    if game_json.is_file():
+        try:
+            data = json.loads(game_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if game_dir is None and data.get("game_jar"):
+            game_dir = Path(data["game_jar"]).parent
+        if java is None and data.get("java"):
+            java = Path(data["java"])
+        if modthespire is None and data.get("modthespire"):
+            modthespire = Path(data["modthespire"])
+
+    if game_dir is None or modthespire is None:
+        for root in _steam_library_roots():
+            steamapps = root / "steamapps" if (root / "steamapps").is_dir() else root
+            cand_dir = steamapps / "common" / "SlayTheSpire"
+            if game_dir is None and (cand_dir / "desktop-1.0.jar").is_file():
+                game_dir = cand_dir
+            cand_mts = steamapps / "workshop" / "content" / "646570" / "1605060445" / "ModTheSpire.jar"
+            if modthespire is None and cand_mts.is_file():
+                modthespire = cand_mts
+
+    if game_dir is not None and modthespire is None and (game_dir / "ModTheSpire.jar").is_file():
+        modthespire = game_dir / "ModTheSpire.jar"
+
+    if java is None and game_dir is not None:
+        bundled = game_dir / "jre" / "bin" / ("java.exe" if os.name == "nt" else "java")
+        if bundled.is_file():
+            java = bundled
+        else:
+            found = shutil.which("java")
+            if found:
+                java = Path(found)
+
+    if (
+        game_dir is None or not (game_dir / "desktop-1.0.jar").is_file()
+        or java is None or not java.is_file()
+        or modthespire is None or not modthespire.is_file()
+    ):
+        return None
+    return {"game_dir": game_dir, "java": java, "modthespire": modthespire}
+
+
+def discover_installed_mod_ids(game_dir):
+    mod_ids = set()
+    mods_dir = Path(game_dir) / "mods"
+    if not mods_dir.is_dir():
+        return mod_ids
+    for jar in mods_dir.glob("*.jar"):
+        try:
+            with zipfile.ZipFile(jar) as archive:
+                if "ModTheSpire.json" not in archive.namelist():
+                    continue
+                meta = json.loads(archive.read("ModTheSpire.json").decode("utf-8", errors="ignore"))
+                modid = meta.get("modid")
+                if isinstance(modid, str) and modid:
+                    mod_ids.add(modid)
+        except (OSError, ValueError, zipfile.BadZipFile):
+            continue
+    return mod_ids
+
+
+def build_modthespire_command(paths, combat_backend="hybrid"):
+    mods = ["basemod", "CommunicationMod"]
+    if combat_backend != "local":
+        installed = discover_installed_mod_ids(paths["game_dir"])
+        for optional_mod in ("sts1-engine-solver", "sts1-agent-engine-companion"):
+            if optional_mod in installed and optional_mod not in mods:
+                mods.append(optional_mod)
+    cmd = [
+        str(paths["java"]),
+        "-jar",
+        str(paths["modthespire"]),
+        "--skip-launcher",
+        "--skip-intro",
+        "--mods",
+        ",".join(mods),
+    ]
+    return cmd, mods
+
+
+def ensure_local_bridge(client, port, combat_backend="hybrid", auto_launch=True, launch_timeout=90.0):
+    """Return a ready bridge state, auto-launching ModTheSpire if the local bridge isn't open yet."""
+    try:
+        return client.get_state()
+    except ClientError as first_error:
+        if not auto_launch or "bridge unavailable" not in str(first_error).casefold():
+            raise
+        paths = discover_modthespire_paths()
+        if paths is None:
+            raise
+        cmd, mods = build_modthespire_command(paths, combat_backend=combat_backend)
+        print(
+            f"Local bridge not detected on port {port}. Auto-launching Modded Slay the Spire ({', '.join(mods)})...",
+            flush=True,
+        )
+        print(
+            f"Waiting for game + CommunicationMod bridge to initialize (up to {int(launch_timeout)}s)...",
+            flush=True,
+        )
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(paths["game_dir"]),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = monotonic() + launch_timeout
+        last_state = None
+        while monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None and rc != 0:
+                raise ClientError(
+                    f"ModTheSpire exited with code {rc} before the local bridge came up."
+                )
+            try:
+                state = client.get_state()
+            except ClientError:
+                sleep(1.0)
+                continue
+            last_state = state
+            if state.get("in_game") or state.get("can_start"):
+                return state
+            sleep(1.0)
+        if last_state is not None:
+            return last_state
+        raise ClientError(
+            f"Launched ModTheSpire, but the local bridge at {client.base} did not become ready within "
+            f"{int(launch_timeout)}s. Check CommunicationMod config (runAtGameStart=true)."
+        )
+
+
+def start_local_run(client, character, ascension, seed=None, timeout=45.0):
+    """Start a run via CommunicationMod and wait briefly if map generation takes a moment."""
+    state = None
+    try:
+        state = client.start(character, ascension=ascension, seed=seed)
+    except ClientError as error:
+        if "too long" not in str(error).casefold():
+            raise
+    deadline = monotonic() + timeout
+    while True:
+        if state is not None and state.get("in_game"):
+            return state
+        if monotonic() >= deadline:
+            raise ClientError(f"Started {character} A{ascension}, but the run did not become ready in time.")
+        sleep(1.0)
+        try:
+            state = client.get_state()
+        except ClientError:
+            state = None
+
+
 def play_local_character(character, options):
-    """Play Silent, Defect, or Watcher via local sts1-engine-solver + 4-character policy."""
+    """Play Silent, Defect, or Watcher (or Ironclad local) with solver-free local combat by default."""
     parser = argparse.ArgumentParser(
         prog=f"agent.py play --character {character.lower()}",
-        description="Play Silent, Defect, or Watcher using the in-game sts1-engine-solver and 4-character local policy.",
+        description="Play Silent, Defect, or Watcher using local in-combat AI + 4-character out-of-combat policy (auto-launches Modded StS if needed).",
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--engine-port", type=int, default=DEFAULT_ENGINE_PORT)
+    parser.add_argument("--combat-backend", choices=("hybrid", "local", "engine"), default="hybrid",
+                        help="Combat backend: 'hybrid' uses local AI first and escalates complex/boss/lethal fights to solver (default); 'local' is pure solver-free; 'engine' always uses solver.")
+    default_combat_model = DEFAULT_POLICY_DIR / "rl_combat_ironclad.pt"
+    parser.add_argument("--combat-model", type=Path,
+                        default=default_combat_model if (character == "IRONCLAD" and default_combat_model.is_file()) else None,
+                        help="Optional trained neural CombatNet checkpoint for local combat.")
     parser.add_argument("--ascension", type=int, default=20)
     parser.add_argument("--seed", default=None)
     parser.add_argument("--policy-dir", type=Path, default=DEFAULT_POLICY_DIR)
     default_heart = DEFAULT_POLICY_DIR / "heart-expanded.json"
     parser.add_argument("--heart", type=Path, default=default_heart if default_heart.is_file() else None)
+    default_rl = DEFAULT_POLICY_DIR / "rl_ironclad_a20.pt"
+    parser.add_argument("--rl-model", type=Path,
+                        default=default_rl if (character == "IRONCLAD" and default_rl.is_file()) else None)
     parser.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl")
     parser.add_argument("--combat-timeout", type=float, default=180)
-    parser.add_argument("--max-actions", type=int, default=1000)
+    parser.add_argument("--max-actions", type=int, default=4000)
     parser.add_argument("--stop-on-reward", action="store_true")
     parser.add_argument("--record", type=Path, default=None)
+    parser.add_argument("--no-launch", action="store_true",
+                        help="Do not auto-launch Modded Slay the Spire if the local bridge is not running.")
+    parser.add_argument("--launch-timeout", type=float, default=90.0,
+                        help="Maximum seconds to wait for ModTheSpire + CommunicationMod bridge after auto-launch.")
     args = parser.parse_args(options)
 
-    client = Client(args.port)
-    engine = EngineCombat(args.engine_port, args.combat_timeout)
+    allow_local_combat = args.combat_backend in {"local", "hybrid"}
+    client = Client(args.port, allow_combat=allow_local_combat)
+    engine = None if args.combat_backend == "local" else EngineCombat(args.engine_port, args.combat_timeout)
+    rl_policy = None
+    if args.rl_model is not None and args.rl_model.is_file():
+        from rl.policy import load_rl_policy
+        rl_policy = load_rl_policy(args.rl_model)
+    combat_net = None
+    if allow_local_combat and args.combat_model is not None and args.combat_model.is_file():
+        from rl.combat_net import load_combat_policy
+        combat_net = load_combat_policy(args.combat_model)
     try:
-        state = client.get_state()
+        state = ensure_local_bridge(
+            client,
+            args.port,
+            combat_backend=args.combat_backend,
+            auto_launch=not args.no_launch,
+            launch_timeout=args.launch_timeout,
+        )
         if not state.get("in_game"):
             if state.get("can_start"):
-                print(f"Starting {character} A{args.ascension}" + (f" (seed {args.seed})" if args.seed else "") + "...")
-                client.start(character, ascension=args.ascension, seed=args.seed)
+                print(f"Starting {character} A{args.ascension}" + (f" (seed {args.seed})" if args.seed else "") + "...", flush=True)
+                start_local_run(client, character, ascension=args.ascension, seed=args.seed)
             else:
                 raise SystemExit("Game is not in a run and main menu is not ready to start. Open Slay the Spire to the main menu first.")
         elif state.get("class") and state["class"] != character:
@@ -560,17 +864,22 @@ def play_local_character(character, options):
             load_expert(args.policy_dir, args.expert_mode),
             engine,
             trace=args.record,
+            rl_policy=rl_policy,
+            combat_backend=args.combat_backend,
+            combat_net=combat_net,
         )
     except KeyboardInterrupt:
         print("Autoplay stopped.", file=sys.stderr)
         return 130
     except (ClientError, EngineError, OSError, ValueError) as error:
-        print(
-            f"{error}\n"
+        tip = (
+            f"Tip: {character} uses the local ModTheSpire bridge (port {args.port}) with hybrid/local combat AI "
+            f"(optional solver companion on port {args.engine_port})."
+            if allow_local_combat else
             f"Tip: {character} uses the local ModTheSpire bridge (port {args.port}) and "
-            f"STS1 Engine Solver + Companion (port {args.engine_port}). Launch Modded Slay the Spire first.",
-            file=sys.stderr,
+            f"STS1 Engine Solver + Companion (port {args.engine_port}). Launch Modded Slay the Spire first."
         )
+        print(f"{error}\n{tip}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
@@ -578,9 +887,15 @@ def play_local_character(character, options):
 
 def play_command(options):
     character, remaining = extract_character_option(options)
-    if character is None or character == "IRONCLAD":
+    local_only_flags = ("--combat-backend", "--combat-model", "--rl-model", "--no-launch")
+    force_local = any(
+        tok == flag or tok.startswith(flag + "=")
+        for tok in remaining
+        for flag in local_only_flags
+    )
+    if (character is None or character == "IRONCLAD") and not force_local:
         return play_apotheosis(remaining)
-    return play_local_character(character, remaining)
+    return play_local_character(character or "IRONCLAD", remaining)
 
 
 def main():
@@ -606,8 +921,10 @@ def main():
     auto.add_argument("--rl-model", type=Path, help="Optional Route A PyTorch checkpoint for out-of-combat decisions.")
     auto.add_argument("--expert-mode", choices=("nosl", "sl", "all", "off"), default="nosl",
                       help="Choose which sourced expert game modes to apply (default: nosl).")
-    auto.add_argument("--combat-backend", choices=("engine",), default="engine",
-                      help="Combat uses the in-game engine solver.")
+    auto.add_argument("--combat-backend", choices=("hybrid", "local", "engine"), default="hybrid",
+                      help="Combat uses local AI first and escalates complex/boss/lethal fights to solver by default ('hybrid'); also supports 'local' and 'engine'.")
+    auto.add_argument("--combat-model", type=Path, default=None,
+                      help="Optional neural CombatNet checkpoint used when --combat-backend local.")
     auto.add_argument("--engine-port", type=int, default=DEFAULT_ENGINE_PORT)
     auto.add_argument("--combat-timeout", type=float, default=180, help="Maximum seconds for one engine-controlled fight.")
     auto.add_argument("--max-actions", type=int, default=1000, help="Maximum commands from this client; a delegated fight counts as one.")
@@ -624,19 +941,27 @@ def main():
     if args.command == "autoplay" and (not 1 <= args.engine_port <= 65535 or not 0 < args.combat_timeout < float("inf")):
         parser.error("Choose a valid engine port and a positive, finite combat timeout.")
 
-    client = Client(args.port, None if args.command == "autoplay" else args.record)
+    allow_local_combat = (args.command == "autoplay" and args.combat_backend in {"local", "hybrid"})
+    client = Client(args.port, None if args.command == "autoplay" else args.record, allow_combat=allow_local_combat)
     try:
         if args.command == "mcp":
             make_mcp(client).run()
             return
         if args.command == "autoplay":
-            engine = EngineCombat(args.engine_port, args.combat_timeout)
+            engine = None if args.combat_backend == "local" else EngineCombat(args.engine_port, args.combat_timeout)
             rl_policy = None
             if args.rl_model is not None:
                 from rl.policy import load_rl_policy
                 rl_policy = load_rl_policy(args.rl_model)
+            combat_net = None
+            if allow_local_combat:
+                cm_path = args.combat_model or (DEFAULT_POLICY_DIR / "rl_combat_ironclad.pt")
+                if cm_path.is_file():
+                    from rl.combat_net import load_combat_policy
+                    combat_net = load_combat_policy(cm_path)
             result = autoplay(client, load_policies(args.policy_dir, args.heart), args.max_actions, args.stop_on_reward,
-                              load_expert(args.policy_dir, args.expert_mode), engine, trace=args.record, rl_policy=rl_policy)
+                              load_expert(args.policy_dir, args.expert_mode), engine, trace=args.record,
+                              rl_policy=rl_policy, combat_backend=args.combat_backend, combat_net=combat_net)
         elif args.command == "health":
             result = client.request("/health")
         elif args.command == "state":

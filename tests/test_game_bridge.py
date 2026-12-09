@@ -58,3 +58,45 @@ class CombatReadinessTest(TestCase):
                 self.assertFalse(any(a["action"] == "use_potion" for a in actions))
                 self.assertEqual(command_for(message, "choose", 0, None), "choose 0")
                 self.assertEqual(command_for(message, "confirm", None, None), "confirm")
+
+    def test_bridge_allow_combat_exposes_and_formats_local_combat_moves(self):
+        message = {
+            "in_game": True,
+            "ready_for_command": True,
+            "available_commands": ["play", "end", "potion"],
+            "game_state": {
+                "room_phase": "COMBAT",
+                "screen_type": "NONE",
+                "potions": [{"id": "Fire Potion", "name": "Fire Potion", "can_use": True, "requires_target": True}],
+                "combat_state": {
+                    "turn": 1,
+                    "player": {"current_hp": 70, "max_hp": 80, "block": 0, "energy": 3},
+                    "hand": [
+                        {"id": "Strike_R", "name": "Strike", "is_playable": True, "has_target": True},
+                        {"id": "Defend_R", "name": "Defend", "is_playable": True, "has_target": False},
+                    ],
+                    "monsters": [
+                        {"id": "Cultist", "current_hp": 40, "is_gone": False, "half_dead": False},
+                    ],
+                    "draw_pile": [],
+                    "discard_pile": [],
+                    "exhaust_pile": [],
+                },
+            },
+        }
+        # Default stays locked for backward compatibility
+        self.assertEqual(state_view("current", message)["actions"], [])
+        with self.assertRaisesRegex(BridgeError, "engine solver"):
+            command_for(message, "play_card", 0, 0)
+
+        # Opt-in allow_combat=True exposes play_card, use_potion, end_turn
+        view = state_view("current", message, allow_combat=True)
+        action_types = [a["action"] for a in view["actions"]]
+        self.assertIn("play_card", action_types)
+        self.assertIn("use_potion", action_types)
+        self.assertIn("end_turn", action_types)
+        # CommunicationMod play is 1-based hand index, 0-based monster target
+        self.assertEqual(command_for(message, "play_card", 0, 0, allow_combat=True), "play 1 0")
+        self.assertEqual(command_for(message, "play_card", 1, None, allow_combat=True), "play 2")
+        self.assertEqual(command_for(message, "use_potion", 0, 0, allow_combat=True), "potion use 0 0")
+        self.assertEqual(command_for(message, "end_turn", None, None, allow_combat=True), "end")

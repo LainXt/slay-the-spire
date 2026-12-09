@@ -44,19 +44,29 @@ def ready_for_action(message):
     return True
 
 
-def game_actions(message):
+def game_actions(message, allow_combat=False):
     if not ready_for_action(message) or not message["in_game"]:
         return []
 
     state = message["game_state"]
     selection = combat_selection(state)
-    if is_combat(state) and not selection:
+    in_combat_normal = is_combat(state) and not selection
+    if in_combat_normal and not allow_combat:
         return []
     combat = state.get("combat_state", {})
     commands = set(message["available_commands"])
     targets = [index for index, monster in enumerate(combat.get("monsters", []))
                if not monster["is_gone"] and not monster["half_dead"]]
     actions = []
+
+    if in_combat_normal and allow_combat:
+        if "play" in commands:
+            for index, card in enumerate(combat.get("hand", [])):
+                if card.get("is_playable") and (not card.get("has_target") or targets):
+                    action = {"action": "play_card", "index": index, "label": card["name"]}
+                    if card.get("has_target"):
+                        action["target_indices"] = targets
+                    actions.append(action)
 
     if "potion" in commands and not selection:
         for index, potion in enumerate(state.get("potions", [])):
@@ -65,6 +75,11 @@ def game_actions(message):
                 if potion["requires_target"]:
                     action["target_indices"] = targets
                 actions.append(action)
+
+    if in_combat_normal and allow_combat:
+        if "end" in commands:
+            actions.append({"action": "end_turn"})
+        return actions
 
     if "choose" in commands:
         actions.extend({"action": "choose", "index": index, "label": label}
@@ -78,13 +93,14 @@ def game_actions(message):
     return actions
 
 
-def command_for(message, action, index, target):
-    if message["in_game"] and is_combat(message["game_state"]) and not combat_selection(message["game_state"]):
+def command_for(message, action, index, target, allow_combat=False):
+    if (message["in_game"] and is_combat(message["game_state"])
+            and not combat_selection(message["game_state"]) and not allow_combat):
         raise BridgeError("Combat belongs to the in-game engine solver. Use solve_combat or autoplay.")
     if (index is not None and type(index) is not int) or (target is not None and type(target) is not int):
         raise BridgeError("Indices must be integers.", HTTPStatus.BAD_REQUEST)
 
-    for choice in game_actions(message):
+    for choice in game_actions(message, allow_combat=allow_combat):
         if choice["action"] == action and choice.get("index") == index:
             break
     else:
@@ -94,7 +110,12 @@ def command_for(message, action, index, target):
     if target not in legal_targets:
         raise BridgeError(f"Invalid target. Expected one of {legal_targets}.")
 
-    if action == "use_potion":
+    if action == "play_card":
+        # CommunicationMod's `play` command uses 1-based hand indices and 0-based target indices.
+        command = f"play {index + 1}"
+    elif action == "end_turn":
+        command = "end"
+    elif action == "use_potion":
         command = f"potion use {index}"
     elif action == "choose":
         command = f"choose {index}"
@@ -103,12 +124,12 @@ def command_for(message, action, index, target):
     return command if target is None else f"{command} {target}"
 
 
-def state_view(state_id, message, full=False):
+def state_view(state_id, message, full=False, allow_combat=False):
     result = {
         "state_id": state_id,
         "in_game": message["in_game"],
         "ready_for_command": ready_for_action(message),
-        "actions": game_actions(message),
+        "actions": game_actions(message, allow_combat=allow_combat),
     }
     if full:
         result["raw"] = message
@@ -181,21 +202,21 @@ class GameBridge:
         if self.error is not None:
             raise BridgeError(f"CommunicationMod reported: {self.error}")
 
-    def get_state(self, full=False):
+    def get_state(self, full=False, allow_combat=False):
         with self.request_lock, self.condition:
             self.request("state")
-            return state_view(self.state_id, self.message, full)
+            return state_view(self.state_id, self.message, full, allow_combat=allow_combat)
 
-    def act(self, state_id, action, index, target):
+    def act(self, state_id, action, index, target, allow_combat=False):
         with self.request_lock, self.condition:
             if state_id != self.state_id or self.message is None:
                 raise BridgeError("This state has expired. Read the latest state.")
             self.request("state")
             if state_id != self.state_id:
                 raise BridgeError("The game state changed. Read the latest state.")
-            command = command_for(self.message, action, index, target)
+            command = command_for(self.message, action, index, target, allow_combat=allow_combat)
             self.request(command, stable=True)
-            return state_view(self.state_id, self.message)
+            return state_view(self.state_id, self.message, allow_combat=allow_combat)
 
     def start(self, character, ascension, seed=None):
         if character not in VALID_CHARACTERS:
@@ -228,8 +249,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 raise BridgeError("This API only accepts local clients.", HTTPStatus.FORBIDDEN)
             if self.command == "GET" and self.path == "/health":
                 result = {"bridge": "sts1-agent", "port": self.server.server_port}
-            elif self.command == "GET" and self.path in ("/state", "/state?full=1"):
-                result = self.server.bridge.get_state(full=self.path.endswith("?full=1"))
+            elif self.command == "GET" and (self.path == "/state" or self.path.startswith("/state?")):
+                query = self.path.partition("?")[2].split("&")
+                result = self.server.bridge.get_state(full="full=1" in query, allow_combat="combat=1" in query)
             elif self.command == "POST" and self.path == "/action":
                 result = self.handle_action()
             elif self.command == "POST" and self.path == "/start":
@@ -255,7 +277,10 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 raise ValueError
         except (KeyError, TypeError, ValueError) as error:
             raise BridgeError("Expected a JSON action with state_id and action.", HTTPStatus.BAD_REQUEST) from error
-        return self.server.bridge.act(state_id, action, body.get("index"), body.get("target"))
+        return self.server.bridge.act(
+            state_id, action, body.get("index"), body.get("target"),
+            allow_combat=bool(body.get("allow_combat", False)),
+        )
 
     def handle_start(self):
         if self.headers.get(CLIENT_HEADER) != "1":

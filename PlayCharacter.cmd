@@ -8,33 +8,37 @@ if not exist "%py%" (
 if not exist "%py%" set "py=python"
 
 set "char=%~1"
-if "%char%"=="" (
-    echo ==========================================
-    echo   Slay the Spire 1 AI Agent (4 Characters)
-    echo ==========================================
-    echo   1. Ironclad   - Apotheosis pi3c10
-    echo   2. Silent     - Engine Solver + Local Policy
-    echo   3. Defect     - Engine Solver + Local Policy
-    echo   4. Watcher    - Engine Solver + Local Policy
-    echo.
-    set /p "pick=Choose character [1-4, default 1]: "
-    if "%pick%"=="" set "pick=1"
-    if "%pick%"=="1" set "char=ironclad"
-    if "%pick%"=="2" set "char=silent"
-    if "%pick%"=="3" set "char=defect"
-    if "%pick%"=="4" set "char=watcher"
-    if "%char%"=="" set "char=%pick%"
-    "%py%" -X utf8 "%~dp0agent.py" play --character "%char%"
-    exit /b %errorlevel%
-)
+if not "%char%"=="" goto :has_arg
 
+echo ==========================================
+echo   Slay the Spire 1 AI Agent (4 Characters)
+echo ==========================================
+echo   1. Ironclad   - Apotheosis pi3c10 (auto-launches game)
+echo   2. Silent     - Local Combat AI + Hybrid Solver (auto-launches Modded StS)
+echo   3. Defect     - Local Combat AI + Hybrid Solver (auto-launches Modded StS)
+echo   4. Watcher    - Local Combat AI + Hybrid Solver (auto-launches Modded StS)
+echo.
+set "pick="
+set /p "pick=Choose character [1-4, default 1]: "
+if "%pick%"=="" set "pick=1"
+if "%pick%"=="1" set "char=ironclad"
+if "%pick%"=="2" set "char=silent"
+if "%pick%"=="3" set "char=defect"
+if "%pick%"=="4" set "char=watcher"
+if "%char%"=="" set "char=%pick%"
+"%py%" -X utf8 "%~dp0agent.py" play --character "%char%"
+set "rc=%errorlevel%"
+if not "%rc%"=="0" pause
+exit /b %rc%
+
+:has_arg
 shift
 set "rest="
 :collect
-if "%~1"=="" goto run
+if "%~1"=="" goto :run
 set "rest=%rest% %1"
 shift
-goto collect
+goto :collect
 
 :run
 "%py%" -X utf8 "%~dp0agent.py" play --character "%char%"%rest%
