@@ -117,105 +117,28 @@ if ($bcText -match 'auto a = std::move\(actionQueue\.popFront\(\)\);\r?\n\s*a\(\
     Set-Content -Path $bcCpp -Value $bcText -Encoding UTF8 -NoNewline
 }
 
-# Upgrade BattleScumSearcher2 combat AI (biased playout ordering, no Fairy discard, SL HP+potion/LizardTail conservation, Heart/loss eval, UCB norm).
-$searcherCpp = Join-Path $ExternalDir "src\sim\search\BattleScumSearcher2.cpp"
-$searcherText = Get-Content -Path $searcherCpp -Raw -Encoding UTF8
-if ($searcherText -notmatch "potionPreserveValue") {
-    Write-Host "Patching BattleScumSearcher2.cpp with upgraded SL Boss/Heart combat search..." -ForegroundColor Yellow
-    $searcherText = $searcherText -replace 'double evalRange = bestActionValue - minActionValue;\r?\n\s*qualityValue = avgEvaluation / evalRange;', "double evalRange = std::max(1e-6, bestActionValue - minActionValue);`n        qualityValue = (avgEvaluation - minActionValue) / evalRange;"
-    $searcherText = $searcherText -replace '(?s)void search::BattleScumSearcher2::playoutRandom\(BattleContext &state, std::vector<Action> &actionStack\) \{.*?\r?\n\}', @'
-void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vector<Action> &actionStack) {
-    Node tempNode; // temp
-    const bool isHeart = state.encounter == MonsterEncounter::THE_HEART;
-    const bool isMajorFight = isHeart || isBossEncounter(state.encounter) || state.encounter == MonsterEncounter::SHIELD_AND_SPEAR;
-    while (!isTerminalState(state)) {
-        ++simulationIdx;
-        enumerateActionsForNode(tempNode, state);
-        if (tempNode.edges.empty()) {
-            std::cerr << state.seed << " " << simulationIdx << std::endl;
-            std::cerr << state.monsters.arr[0].getName() << " " << state.floorNum << " " << monsterEncounterStrings[static_cast<int>(state.encounter)] << std::endl;
-            assert(false);
-        }
-
-        const int totalEdges = static_cast<int>(tempNode.edges.size());
-        int selectedIdx = 0;
-        if (totalEdges > 1 && state.inputState == InputState::PLAYER_NORMAL) {
-            int cardCount = 0;
-            while (cardCount < totalEdges && tempNode.edges[cardCount].action.getActionType() == ActionType::CARD) {
-                ++cardCount;
-            }
-            int potionEnd = cardCount;
-            while (potionEnd < totalEdges && tempNode.edges[potionEnd].action.getActionType() == ActionType::POTION) {
-                ++potionEnd;
-            }
-            const int potionCount = potionEnd - cardCount;
-            const int roll = std::uniform_int_distribution<int>(0, 99)(randGen);
-            const bool lowHp = state.player.curHp * 2 < state.player.maxHp || state.player.curHp <= 25;
-            const int potionChance = potionCount > 0 ? (isHeart ? 20 : (isMajorFight ? 8 : (lowHp ? 3 : 1))) : 0;
-            if (potionChance > 0 && roll < potionChance) {
-                selectedIdx = cardCount + std::uniform_int_distribution<int>(0, potionCount - 1)(randGen);
-            } else if (cardCount > 0 && roll < 97) {
-                auto cdist = std::uniform_int_distribution<int>(0, cardCount - 1);
-                selectedIdx = std::min(cdist(randGen), cdist(randGen));
-            } else {
-                selectedIdx = totalEdges - 1;
-            }
-        } else if (totalEdges > 1) {
-            selectedIdx = std::uniform_int_distribution<int>(0, totalEdges - 1)(randGen);
-        }
-
-        const auto action = tempNode.edges[selectedIdx].action;
-        actionStack.push_back(action);
-        action.execute(state);
-        tempNode.edges.clear();
-    }
-}
-'@
-    $searcherText = $searcherText -replace 'if \(p == Potion::FAIRY_POTION\) \{\r?\n\s*node\.edges\.push_back\(\{Action\(ActionType::POTION, pIdx, -1\)\}\);\r?\n\s*continue;\r?\n\s*\}', "if (p == Potion::FAIRY_POTION) {`n            continue;`n        }"
-    $searcherText = $searcherText -replace '(?s)double search::BattleScumSearcher2::evaluateEndState\(const BattleContext &bc\) \{.*?\r?\n\}', @'
-static double potionPreserveValue(sts::Potion p, bool isHeart, bool isShieldSpear, bool isBoss, bool isElite) {
-    if (isHeart || p == sts::Potion::EMPTY_POTION_SLOT || p == sts::Potion::INVALID) {
-        return 0.0;
-    }
-    double hallwayVal = 12.0;
-    switch (p) {
-        case sts::Potion::FAIRY_POTION:
-        case sts::Potion::GHOST_IN_A_JAR:
-        case sts::Potion::CULTIST_POTION:
-        case sts::Potion::DUPLICATION_POTION:
-        case sts::Potion::GAMBLERS_BREW:
-        case sts::Potion::SWIFT_POTION:
-        case sts::Potion::LIQUID_MEMORIES:
-        case sts::Potion::AMBROSIA:
-        case sts::Potion::FOCUS_POTION:
-        case sts::Potion::ENTROPIC_BREW:
-        case sts::Potion::HEART_OF_IRON:
-        case sts::Potion::FRUIT_JUICE:
-            hallwayVal = 20.0;
-            break;
-        case sts::Potion::ANCIENT_POTION:
-        case sts::Potion::BLESSING_OF_THE_FORGE:
-        case sts::Potion::DEXTERITY_POTION:
-        case sts::Potion::STRENGTH_POTION:
-        case sts::Potion::REGEN_POTION:
-        case sts::Potion::LIQUID_BRONZE:
-        case sts::Potion::POTION_OF_CAPACITY:
-        case sts::Potion::ENERGY_POTION:
-        case sts::Potion::POWER_POTION:
-        case sts::Potion::DISTILLED_CHAOS:
-            hallwayVal = 15.0;
-            break;
-        default:
-            hallwayVal = 12.0;
-            break;
-    }
-    if (isShieldSpear) { return hallwayVal * 0.40; }
-    if (isBoss) { return hallwayVal * 0.50; }
-    if (isElite) { return hallwayVal * 0.70; }
-    return hallwayVal;
+# Upgrade BattleScumSearcher2 (SP-MCTS Max-Backup, C=1.35, full hand dedup, tactical damage-aware playouts, SL HP+potion/LizardTail eval) & ScumSearchAgent2 (SL value comparison + elite/Shield&Spear/Heart multipliers).
+$searcherH = Join-Path $ExternalDir "include\sim\search\BattleScumSearcher2.h"
+$searcherHText = Get-Content -Path $searcherH -Raw -Encoding UTF8
+if ($searcherHText -notmatch "maxEvaluation") {
+    $searcherHText = $searcherHText -replace 'double evaluationSum = 0;', "double evaluationSum = 0;`n            double maxEvaluation = -1e18;"
+    $searcherHText = $searcherHText -replace 'double explorationParameter = 3\*sqrt\(2\);', "double explorationParameter = 1.35;"
+    Set-Content -Path $searcherH -Value $searcherHText -Encoding UTF8 -NoNewline
 }
 
-static bool isEliteFight(sts::MonsterEncounter e) {
+$agent2H = Join-Path $ExternalDir "include\sim\search\ScumSearchAgent2.h"
+$agent2HText = Get-Content -Path $agent2H -Raw -Encoding UTF8
+if ($agent2HText -match "stepsNoSolution = 5;") {
+    $agent2HText = $agent2HText -replace 'int stepsNoSolution = 5;', 'int stepsNoSolution = 2;'
+    $agent2HText = $agent2HText -replace 'int stepsWithSolution = 15;', 'int stepsWithSolution = 8;'
+    Set-Content -Path $agent2H -Value $agent2HText -Encoding UTF8 -NoNewline
+}
+
+$agent2Cpp = Join-Path $ExternalDir "src\sim\search\ScumSearchAgent2.cpp"
+$agent2Text = Get-Content -Path $agent2Cpp -Raw -Encoding UTF8
+if ($agent2Text -notmatch "bestOutcomeValue") {
+    $agent2Text = $agent2Text -replace '(?s)void search::ScumSearchAgent2::playoutBattle\(BattleContext &bc\) \{.*?\r?\n\}', @'
+static bool isEliteOrAct4Encounter(sts::MonsterEncounter e) {
     switch (e) {
         case sts::MonsterEncounter::GREMLIN_NOB:
         case sts::MonsterEncounter::LAGAVULIN:
@@ -231,6 +154,226 @@ static bool isEliteFight(sts::MonsterEncounter e) {
             return true;
         default:
             return false;
+    }
+}
+
+void search::ScumSearchAgent2::playoutBattle(BattleContext &bc) {
+    std::vector<search::Action> bestActions;
+    int bestOutcomePlayerHp = -1;
+    double bestOutcomeValue = -1e18;
+    int startPotions = bc.potionCount;
+    int searchIter = 0;
+
+    while (bc.outcome == Outcome::UNDECIDED && ++searchIter < 400) {
+        if (bestActions.empty()) {
+            bestOutcomePlayerHp = -1;
+            bestOutcomeValue = -1e18;
+        }
+        if (bestOutcomePlayerHp >= bc.player.curHp && bc.potionCount >= startPotions &&
+            bc.encounter != MonsterEncounter::THE_HEART && !bestActions.empty() &&
+            static_cast<int>(bestActions.size()) <= stepsWithSolution) {
+            stepThroughSolution(bc, bestActions);
+            continue;
+        }
+        double mult = 1.0;
+        if (bc.encounter == MonsterEncounter::THE_HEART) {
+            mult = std::max(6.0, bossSimulationMultiplier * 1.5);
+        } else if (isBossEncounter(bc.encounter) || bc.encounter == MonsterEncounter::SHIELD_AND_SPEAR) {
+            mult = bossSimulationMultiplier;
+        } else if (isEliteOrAct4Encounter(bc.encounter)) {
+            mult = std::max(2.0, bossSimulationMultiplier * 0.5);
+        }
+        const std::int64_t simulationCount = static_cast<std::int64_t>(mult * simulationCountBase);
+
+        search::BattleScumSearcher2 searcher(bc);
+        searcher.search(simulationCount);
+
+        if (searcher.outcomePlayerHp > 0 && !searcher.bestActionSequence.empty() &&
+            (bestOutcomePlayerHp <= 0 || searcher.bestActionValue > bestOutcomeValue)) {
+            bestActions = std::vector(
+                    searcher.bestActionSequence.rbegin(),
+                    searcher.bestActionSequence.rend());
+            bestOutcomePlayerHp = searcher.outcomePlayerHp;
+            bestOutcomeValue = searcher.bestActionValue;
+        }
+
+        simulationCountTotal += searcher.root.simulationCount;
+
+        if (bestOutcomePlayerHp > 0 && !bestActions.empty()) {
+            stepThroughSolution(bc, bestActions);
+        } else {
+            stepThroughSearchTree(bc, searcher);
+        }
+    }
+}
+'@
+    $agent2Text = $agent2Text -replace '(?s)std::int64_t maxSimulations = -1;\r?\n\s*const sts::search::BattleScumSearcher2::Edge \*maxEdge = nullptr;.*?maxEdge = &edge;\r?\n\s*\}\r?\n\s*\}', "double bestEdgeVal = -1e18; std::int64_t bestSims = -1; const sts::search::BattleScumSearcher2::Edge *maxEdge = nullptr;`n        for (const auto &edge : curNode->edges) {`n            if (edge.node.simulationCount <= 0) continue;`n            const double val = edge.node.maxEvaluation;`n            if (val > bestEdgeVal || (val == bestEdgeVal && edge.node.simulationCount > bestSims)) {`n                bestEdgeVal = val; bestSims = edge.node.simulationCount; maxEdge = &edge;`n            }`n        }"
+    Set-Content -Path $agent2Cpp -Value $agent2Text -Encoding UTF8 -NoNewline
+}
+
+$searcherCpp = Join-Path $ExternalDir "src\sim\search\BattleScumSearcher2.cpp"
+$searcherText = Get-Content -Path $searcherCpp -Raw -Encoding UTF8
+if ($searcherText -notmatch "estimateIncomingDamage") {
+    Write-Host "Patching BattleScumSearcher2.cpp with SP-MCTS + tactical playouts + SL Boss/Heart search..." -ForegroundColor Yellow
+    $searcherText = $searcherText -replace 'randGen\(bc\.seed\+bc\.floorNum\)', 'randGen(bc.seed + bc.floorNum * 131 + bc.turn * 17 + bc.player.cardsPlayedThisTurn)'
+    $searcherText = $searcherText -replace 'node\.evaluationSum \+= evaluation;', "node.evaluationSum += evaluation;`n        if (evaluation > node.maxEvaluation) { node.maxEvaluation = evaluation; }"
+    $searcherText = $searcherText -replace '(?s)double search::BattleScumSearcher2::evaluateEdge\(const search::BattleScumSearcher2::Node &parent, int edgeIdx\) \{.*?\r?\n\}', @'
+double search::BattleScumSearcher2::evaluateEdge(const search::BattleScumSearcher2::Node &parent, int edgeIdx) {
+    const auto &edge = parent.edges[edgeIdx];
+    double qualityValue = 0;
+    if (!bestActionSequence.empty() && edge.node.simulationCount > 0) {
+        const double avgEvaluation = edge.node.evaluationSum / edge.node.simulationCount;
+        const double blended = 0.55 * edge.node.maxEvaluation + 0.45 * avgEvaluation;
+        const double evalRange = std::max(1e-6, bestActionValue - minActionValue);
+        qualityValue = (blended - minActionValue) / evalRange;
+    }
+    double explorationValue = explorationParameter *
+            std::sqrt(std::log(parent.simulationCount+1) / (edge.node.simulationCount+1));
+    return qualityValue + explorationValue;
+}
+'@
+    $searcherText = $searcherText -replace '(?s)int search::BattleScumSearcher2::selectFirstActionForLeafNode\(const search::BattleScumSearcher2::Node &leafNode\) \{.*?\r?\n\}', "int search::BattleScumSearcher2::selectFirstActionForLeafNode(const search::BattleScumSearcher2::Node &leafNode) {`n    return 0;`n}"
+    $searcherText = $searcherText -replace '(?s)void search::BattleScumSearcher2::playoutRandom\(BattleContext &state, std::vector<Action> &actionStack\) \{.*?\r?\n\}', @'
+static bool isDefenseOrMitigationCard(sts::CardId id) {
+    switch (id) {
+        case sts::CardId::DEFEND_RED: case sts::CardId::SHRUG_IT_OFF: case sts::CardId::IMPERVIOUS:
+        case sts::CardId::FLAME_BARRIER: case sts::CardId::POWER_THROUGH: case sts::CardId::GHOSTLY_ARMOR:
+        case sts::CardId::TRUE_GRIT: case sts::CardId::SECOND_WIND: case sts::CardId::IRON_WAVE:
+        case sts::CardId::RAGE: case sts::CardId::ENTRENCH: case sts::CardId::DISARM:
+        case sts::CardId::SHOCKWAVE: case sts::CardId::INTIMIDATE: case sts::CardId::PANIC_BUTTON:
+        case sts::CardId::DARK_SHACKLES: case sts::CardId::APPARITION: case sts::CardId::GOOD_INSTINCTS:
+        case sts::CardId::SENTINEL: case sts::CardId::BLIND: case sts::CardId::FEEL_NO_PAIN:
+            return true;
+        default: return false;
+    }
+}
+
+static bool isPureBlockCard(sts::CardId id) {
+    switch (id) {
+        case sts::CardId::DEFEND_RED: case sts::CardId::GHOSTLY_ARMOR: case sts::CardId::IMPERVIOUS:
+        case sts::CardId::PANIC_BUTTON: case sts::CardId::ENTRENCH: case sts::CardId::GOOD_INSTINCTS:
+            return true;
+        default: return false;
+    }
+}
+
+static int estimateIncomingDamage(const sts::BattleContext &bc) {
+    int total = 0;
+    const bool intangible = bc.player.hasStatus<PlayerStatus::INTANGIBLE>();
+    for (int i = 0; i < bc.monsters.monsterCount; ++i) {
+        const auto &m = bc.monsters.arr[i];
+        if (!m.isAlive() || !m.isAttacking()) { continue; }
+        const auto info = m.getMoveBaseDamage(bc);
+        if (info.damage <= 0) { continue; }
+        const int perHit = intangible ? 1 : m.calculateDamageToPlayer(bc, info.damage);
+        total += std::max(0, perHit) * std::max(1, info.attackCount);
+    }
+    return total;
+}
+
+void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vector<Action> &actionStack) {
+    Node tempNode;
+    const bool isHeart = state.encounter == MonsterEncounter::THE_HEART;
+    const bool isMajorFight = isHeart || isBossEncounter(state.encounter) || state.encounter == MonsterEncounter::SHIELD_AND_SPEAR;
+    while (!isTerminalState(state)) {
+        ++simulationIdx;
+        enumerateActionsForNode(tempNode, state);
+        if (tempNode.edges.empty()) { assert(false); }
+        const int totalEdges = static_cast<int>(tempNode.edges.size());
+        int selectedIdx = 0;
+        if (totalEdges > 1 && state.inputState == InputState::PLAYER_NORMAL) {
+            int cardCount = 0;
+            while (cardCount < totalEdges && tempNode.edges[cardCount].action.getActionType() == ActionType::CARD) { ++cardCount; }
+            int potionEnd = cardCount;
+            while (potionEnd < totalEdges && tempNode.edges[potionEnd].action.getActionType() == ActionType::POTION) { ++potionEnd; }
+            const int potionCount = potionEnd - cardCount;
+            const int roll = std::uniform_int_distribution<int>(0, 99)(randGen);
+            const bool lowHp = state.player.curHp * 2 < state.player.maxHp || state.player.curHp <= 25;
+            const int potionChance = potionCount > 0 ? (isHeart ? 18 : (isMajorFight ? 7 : (lowHp ? 3 : 1))) : 0;
+            if (potionChance > 0 && roll < potionChance) {
+                selectedIdx = cardCount + std::uniform_int_distribution<int>(0, potionCount - 1)(randGen);
+            } else if (cardCount > 0 && roll < 97) {
+                const int incoming = estimateIncomingDamage(state);
+                const int deficit = incoming - state.player.block;
+                const bool keepBlock = state.player.hasStatus<PlayerStatus::BARRICADE>() || state.player.hasRelic<RelicId::CALIPERS>();
+                if (deficit > 0 && roll < 62) {
+                    int defIdxs[16]; int defCount = 0;
+                    for (int i = 0; i < cardCount && defCount < 16; ++i) {
+                        const auto &c = state.cards.hand[tempNode.edges[i].action.getSourceIdx()];
+                        if (isDefenseOrMitigationCard(c.getId())) { defIdxs[defCount++] = i; }
+                    }
+                    if (defCount > 0) {
+                        auto ddist = std::uniform_int_distribution<int>(0, defCount - 1);
+                        selectedIdx = defIdxs[std::min(ddist(randGen), ddist(randGen))];
+                    } else {
+                        auto cdist = std::uniform_int_distribution<int>(0, cardCount - 1);
+                        selectedIdx = std::min(cdist(randGen), cdist(randGen));
+                    }
+                } else if (deficit <= 0 && !keepBlock) {
+                    int nonBlockIdxs[24]; int nbCount = 0;
+                    for (int i = 0; i < cardCount && nbCount < 24; ++i) {
+                        const auto &c = state.cards.hand[tempNode.edges[i].action.getSourceIdx()];
+                        if (!isPureBlockCard(c.getId())) { nonBlockIdxs[nbCount++] = i; }
+                    }
+                    if (nbCount > 0) {
+                        auto ndist = std::uniform_int_distribution<int>(0, nbCount - 1);
+                        selectedIdx = nonBlockIdxs[std::min(ndist(randGen), ndist(randGen))];
+                    } else {
+                        selectedIdx = totalEdges - 1;
+                    }
+                } else {
+                    auto cdist = std::uniform_int_distribution<int>(0, cardCount - 1);
+                    selectedIdx = std::min(cdist(randGen), cdist(randGen));
+                }
+            } else {
+                selectedIdx = totalEdges - 1;
+            }
+        } else if (totalEdges > 1) {
+            selectedIdx = std::uniform_int_distribution<int>(0, totalEdges - 1)(randGen);
+        }
+        const auto action = tempNode.edges[selectedIdx].action;
+        actionStack.push_back(action);
+        action.execute(state);
+        tempNode.edges.clear();
+    }
+}
+'@
+    $searcherText = $searcherText -replace '(?s)if \(handIdx > 0\) \{\r?\n\s*const auto &lastCard = bc\.cards\.hand\[handIdx-1\];.*?if \(isEqualToLastCard\) \{\r?\n\s*isUniqueAction = false;\r?\n\s*\}\r?\n\s*\}', "for (const auto &prevPair : playableHandIdxs) {`n            const auto &prevCard = bc.cards.hand[prevPair.first];`n            if (c.id == prevCard.id && c.getUpgradeCount() == prevCard.getUpgradeCount() && c.costForTurn == prevCard.costForTurn && c.cost == prevCard.cost && c.freeToPlayOnce == prevCard.freeToPlayOnce && c.specialData == prevCard.specialData) {`n                isUniqueAction = false; break;`n            }`n        }"
+    $searcherText = $searcherText -replace '(?s)for \(auto pair : playableHandIdxs\) \{.*?node\.edges\.push_back\(\{Action\(ActionType::CARD, handIdx\)\}\);\r?\n\s*\}\r?\n\s*\}', "fixed_list<std::pair<int, int>, 5> targetOrder;`n    for (int tIdx = 0; tIdx < bc.monsters.monsterCount; ++tIdx) {`n        const auto &m = bc.monsters.arr[tIdx];`n        if (!m.isTargetable()) continue;`n        targetOrder.push_back({tIdx, (m.curHp + m.block) - (m.isAttacking() ? 25 : 0)});`n    }`n    std::sort(targetOrder.begin(), targetOrder.end(), [](auto a, auto b) { return a.second < b.second; });`n    for (auto pair : playableHandIdxs) {`n        const auto handIdx = pair.first;`n        const auto &c = bc.cards.hand[handIdx];`n        if (c.requiresTarget()) {`n            for (const auto &tp : targetOrder) { node.edges.push_back({Action(ActionType::CARD, handIdx, tp.first)}); }`n        } else {`n            node.edges.push_back({Action(ActionType::CARD, handIdx)});`n        }`n    }"
+    $searcherText = $searcherText -replace 'if \(p == Potion::FAIRY_POTION\) \{\r?\n\s*node\.edges\.push_back\(\{Action\(ActionType::POTION, pIdx, -1\)\}\);\r?\n\s*continue;\r?\n\s*\}', "if (p == Potion::FAIRY_POTION) {`n            continue;`n        }"
+    $searcherText = $searcherText -replace '(?s)double search::BattleScumSearcher2::evaluateEndState\(const BattleContext &bc\) \{.*?\r?\n\}', @'
+static double potionPreserveValue(sts::Potion p, bool isHeart, bool isShieldSpear, bool isBoss, bool isElite) {
+    if (isHeart || p == sts::Potion::EMPTY_POTION_SLOT || p == sts::Potion::INVALID) { return 0.0; }
+    double hallwayVal = 12.0;
+    switch (p) {
+        case sts::Potion::FAIRY_POTION: case sts::Potion::GHOST_IN_A_JAR: case sts::Potion::CULTIST_POTION:
+        case sts::Potion::DUPLICATION_POTION: case sts::Potion::GAMBLERS_BREW: case sts::Potion::SWIFT_POTION:
+        case sts::Potion::LIQUID_MEMORIES: case sts::Potion::AMBROSIA: case sts::Potion::FOCUS_POTION:
+        case sts::Potion::ENTROPIC_BREW: case sts::Potion::HEART_OF_IRON: case sts::Potion::FRUIT_JUICE:
+            hallwayVal = 20.0; break;
+        case sts::Potion::ANCIENT_POTION: case sts::Potion::BLESSING_OF_THE_FORGE: case sts::Potion::DEXTERITY_POTION:
+        case sts::Potion::STRENGTH_POTION: case sts::Potion::REGEN_POTION: case sts::Potion::LIQUID_BRONZE:
+        case sts::Potion::POTION_OF_CAPACITY: case sts::Potion::ENERGY_POTION: case sts::Potion::POWER_POTION:
+        case sts::Potion::DISTILLED_CHAOS:
+            hallwayVal = 15.0; break;
+        default: hallwayVal = 12.0; break;
+    }
+    if (isShieldSpear) { return hallwayVal * 0.40; }
+    if (isBoss) { return hallwayVal * 0.50; }
+    if (isElite) { return hallwayVal * 0.70; }
+    return hallwayVal;
+}
+
+static bool isEliteFight(sts::MonsterEncounter e) {
+    switch (e) {
+        case sts::MonsterEncounter::GREMLIN_NOB: case sts::MonsterEncounter::LAGAVULIN:
+        case sts::MonsterEncounter::THREE_SENTRIES: case sts::MonsterEncounter::GREMLIN_LEADER:
+        case sts::MonsterEncounter::SLAVERS: case sts::MonsterEncounter::BOOK_OF_STABBING:
+        case sts::MonsterEncounter::GIANT_HEAD: case sts::MonsterEncounter::NEMESIS:
+        case sts::MonsterEncounter::REPTOMANCER: case sts::MonsterEncounter::LAGAVULIN_EVENT:
+        case sts::MonsterEncounter::COLOSSEUM_EVENT_NOBS:
+            return true;
+        default: return false;
     }
 }
 
@@ -257,8 +400,8 @@ double search::BattleScumSearcher2::evaluateEndState(const BattleContext &bc) {
         const bool couldHaveSpikers = bc.encounter == MonsterEncounter::THREE_SHAPES || bc.encounter == MonsterEncounter::FOUR_SHAPES;
         double energyPenalty = bc.energyWasted * -0.2 * (couldHaveSpikers ? 0 : 1);
         double drawBonus = bc.cardsDrawn * 0.03;
-        double aliveScore = bc.monsters.monstersAlive * -2.0;
-        return (1.0 - getNonMinionMonsterCurHpRatio(bc)) * 18.0 + aliveScore + energyPenalty + drawBonus + (bc.turn * 0.75);
+        double aliveScore = bc.monsters.monstersAlive * -4.0;
+        return (1.0 - getNonMinionMonsterCurHpRatio(bc)) * 28.0 + aliveScore + energyPenalty + drawBonus + (bc.turn * 1.5);
     }
 }
 '@

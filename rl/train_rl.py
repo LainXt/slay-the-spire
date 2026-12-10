@@ -266,7 +266,7 @@ def main():
     parser.add_argument("--mcts-sims", type=int, default=3000, help="Combat MCTS playouts per move when --env lightspeed.")
     parser.add_argument("--eval-mcts-sims", type=int, help="Optional combat MCTS budget for evaluation (defaults to --mcts-sims).")
     parser.add_argument("--workers", type=int, default=default_workers, help="Parallel rollout worker processes (1 = single-process).")
-    parser.add_argument("--bc-episodes", type=int, default=40, help="Behavior cloning warm-start episodes from local_policy.")
+    parser.add_argument("--bc-episodes", type=int, default=None, help="Behavior cloning warm-start episodes (default: 0 when --resume is set, else 40).")
     parser.add_argument("--bc-epochs", type=int, default=4)
     parser.add_argument("--ppo-updates", type=int, default=100)
     parser.add_argument("--episodes-per-update", type=int, default=32)
@@ -298,6 +298,9 @@ def main():
         print(f"Loaded checkpoint {args.resume} (meta={meta})", flush=True)
     else:
         model = OutOfCombatNet(d_model=args.d_model).to(device)
+
+    if args.bc_episodes is None:
+        args.bc_episodes = 0 if (args.resume and args.resume.exists()) else 40
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     eval_seed_list = list(range(900000, 900000 + args.eval_seeds))

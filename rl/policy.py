@@ -60,11 +60,12 @@ def apply_policy_guardrails(state, eligible):
 
     # 1. Campfire: avoid wasteful resting when healthy; keep smith/lift/dig/toke instead.
     if screen == "REST" and any(o.get("token") == "choose:rest" for o in eligible):
-        before_boss = state.get("floor", 0) in {15, 32, 49}
+        floor = state.get("floor", 0)
+        before_boss = floor in {15, 32, 49, 53}
         max_hp = max(1, state.get("max_hp", 1))
-        eff_hp = state.get("current_hp", 0) + (25 if (before_boss and "Pantograph" in relics) else 0)
+        eff_hp = state.get("current_hp", 0) + (25 if (floor in {15, 32, 49} and "Pantograph" in relics) else 0)
         eff_ratio = min(1.0, eff_hp / max_hp)
-        threshold = 0.72 if before_boss else 0.65
+        threshold = 0.80 if floor == 53 else (0.72 if before_boss else 0.65)
         if eff_ratio >= threshold:
             non_rest = [o for o in eligible if o.get("token") != "choose:rest"]
             if len(non_rest) == 1:
