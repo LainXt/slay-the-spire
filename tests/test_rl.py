@@ -298,3 +298,49 @@ class RouteARLTest(TestCase):
         ]
         forced_pot, _ = apply_policy_guardrails(a4_shop, shop_opts)
         self.assertEqual(forced_pot["index"], 0)
+
+    def test_alphazero_combat_nn_loads_and_macro_autopsy_guards_hold(self):
+        from rl.lightspeed_env import LIGHTSPEED_AVAILABLE
+        from run_strategy import boss_relic_score, shop_score
+
+        if LIGHTSPEED_AVAILABLE:
+            import slaythespire as sts
+            status = sts.combat_nn_status()
+            self.assertTrue(status.get("has_combat_net"))
+            self.assertTrue(status.get("has_run_net"))
+
+        # Secret Portal always prefers Leave over teleporting early to Act 3 Boss.
+        portal_state = {
+            "class": "IRONCLAD", "screen_type": "EVENT", "current_hp": 70, "max_hp": 80,
+            "relics": [], "potions": [], "screen_state": {"event_id": "Secret Portal", "options": []},
+            "actions": [{"action": "choose", "index": 0, "label": "Enter the Portal"},
+                        {"action": "choose", "index": 1, "label": "Leave"}],
+        }
+        self.assertGreater(
+            event_score(portal_state, {"action": "choose", "index": 1, "token": "secret portal:leave"}),
+            event_score(portal_state, {"action": "choose", "index": 0, "token": "secret portal:enter the portal"}),
+        )
+
+        # Act 4 shop does not penalize spending leftover gold on good relics.
+        a4_shop = {
+            "class": "IRONCLAD", "screen_type": "SHOP_SCREEN", "act": 4, "floor": 54, "gold": 260,
+            "current_hp": 70, "max_hp": 80, "relics": [], "potions": [],
+            "decision": {"context": {"deck": {"cards": []}}},
+            "screen_state": {"relics": [{"id": "Torii", "name": "Torii", "price": 250}]},
+        }
+        self.assertGreater(shop_score(a4_shop, {"action": "choose", "index": 0, "token": "choose:torii"}), 3.0)
+
+        # 3-energy Act 2 Ironclad prefers Coffee Dripper over Calling Bell / Empty Cage.
+        br_state = {
+            "class": "IRONCLAD", "screen_type": "BOSS_REWARD", "act": 2,
+            "relics": [{"id": "Burning Blood"}], "decision": {"context": {"deck": {"cards": []}}},
+            "screen_state": {"relics": [{"id": "Coffee Dripper"}, {"id": "Calling Bell"}, {"id": "Empty Cage"}]},
+        }
+        self.assertGreater(
+            boss_relic_score(br_state, {"action": "choose", "index": 0}),
+            boss_relic_score(br_state, {"action": "choose", "index": 1}),
+        )
+        self.assertGreater(
+            boss_relic_score(br_state, {"action": "choose", "index": 0}),
+            boss_relic_score(br_state, {"action": "choose", "index": 2}),
+        )

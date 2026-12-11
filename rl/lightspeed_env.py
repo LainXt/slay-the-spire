@@ -15,6 +15,18 @@ if os.name == "nt" and os.path.isdir(r"C:\msys64\ucrt64\bin"):
 try:
     import slaythespire as sts
     LIGHTSPEED_AVAILABLE = True
+    _COMBAT_NN_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "policies", "combat_puct_nn.bin")
+    if os.path.isfile(_COMBAT_NN_BIN):
+        if hasattr(sts, "load_combat_nn_bytes"):
+            with open(_COMBAT_NN_BIN, "rb") as _nn_f:
+                sts.load_combat_nn_bytes(_nn_f.read())
+        elif hasattr(sts, "load_combat_nn"):
+            try:
+                _rel_nn = os.path.relpath(_COMBAT_NN_BIN)
+            except ValueError:
+                _rel_nn = _COMBAT_NN_BIN
+            if not sts.load_combat_nn(_rel_nn):
+                sts.load_combat_nn(_COMBAT_NN_BIN)
 except ImportError:
     sts = None
     LIGHTSPEED_AVAILABLE = False
@@ -51,12 +63,14 @@ EVENT_ID_ALIASES = {
     "Ancient Writing": "Back to Basics",
     "Mindbloom": "MindBloom",
     "NEOW": "Neow Event",
+    "Transmorgrifier": "Transmogrifier",
+    "Bonfire Spirits": "Bonfire Elementals",
 }
 
 EVENT_OPTION_LABELS = {
     "Back to Basics": {0: "Elegance", 1: "Simplicity"},
     "Big Fish": {0: "Banana", 1: "Donut", 2: "Box"},
-    "Cursed Tome": {0: "Read", 1: "Leave", 2: "Read", 3: "Read", 4: "Read", 5: "Take", 6: "Leave"},
+    "Cursed Tome": {0: "Read", 1: "Leave", 2: "Read", 3: "Read", 4: "Read", 5: "Take", 6: "Stop"},
     "Council of Ghosts": {0: "Accept", 1: "Refuse"},
     "Golden Idol": {0: "Take", 1: "Leave", 2: "Outrun", 3: "Smash", 4: "Hide"},
     "Living Wall": {0: "Forget", 1: "Change", 2: "Grow"},
@@ -70,7 +84,54 @@ EVENT_OPTION_LABELS = {
     "Transmogrifier": {0: "Transform", 1: "Leave"},
     "Duplicator": {0: "Duplicate", 1: "Leave"},
     "Lab": {0: "Search", 1: "Leave"},
+    "Forgotten Altar": {0: "Offer Golden Idol", 1: "Sacrifice", 2: "Desecrate"},
+    "Knowing Skull": {0: "Riches", 1: "Success", 2: "A Pick Me Up", 3: "Leave"},
+    "Augmenter": {0: "J.A.X.", 1: "Test Subject", 2: "Mutagenic Strength"},
+    "Vampires(?)": {0: "Offer Blood Vial", 1: "Accept", 2: "Refuse"},
+    "The Mausoleum": {0: "Open Coffin", 1: "Leave"},
+    "Winding Halls": {0: "Embrace Madness", 1: "Focus", 2: "Retrace Your Steps"},
+    "The Nest": {0: "Smash and Grab", 1: "Stay in Line"},
+    "Mysterious Sphere": {0: "Open Sphere", 1: "Leave"},
+    "Hypnotizing Colored Mushrooms": {0: "Stomp", 1: "Eat"},
+    "Sensory Stone": {0: "Recall 1", 1: "Recall 2", 2: "Recall 3"},
+    "The Woman in Blue": {0: "Buy 1 Potion", 1: "Buy 2 Potions", 2: "Buy 3 Potions", 3: "Leave"},
+    "The Cleric": {0: "Heal", 1: "Purify", 2: "Leave"},
+    "Old Beggar": {0: "Offer Gold", 1: "Leave"},
+    "Pleading Vagrant": {0: "Offer Gold", 1: "Rob", 2: "Leave"},
+    "The Moai Head": {0: "Jump Inside", 1: "Offer Golden Idol", 2: "Leave"},
+    "Tomb of Lord Red Mask": {0: "Don the Mask", 1: "Offer Gold", 2: "Leave"},
+    "Dead Adventurer": {0: "Search", 1: "Leave"},
+    "Secret Portal": {0: "Enter the Portal", 1: "Leave"},
 }
+
+
+HIGH_VALUE_CHEST_RELICS = frozenset({
+    "Incense Burner", "Dead Branch", "Mummified Hand", "TungstenRod", "Torii", "FossilizedHelix",
+    "Gambling Chip", "Pocketwatch", "HornCleat", "CaptainsWheel", "Thread and Needle",
+    "Kunai", "Shuriken", "Ornamental Fan", "Letter Opener", "Meat on the Bone", "Prayer Wheel",
+    "Membership Card", "Paper Frog", "Bag of Preparation", "Anchor", "PreservedInsect",
+    "Singing Bowl", "Toxic Egg 2", "Molten Egg 2", "Frozen Egg 2", "Ice Cream", "Lizard Tail",
+    "Calipers", "Charon's Ashes", "Sundial", "Pen Nib", "Happy Flower", "Lantern", "Nunchaku",
+    "Girya", "Peace Pipe", "Shovel", "Eternal Feather", "Pantograph", "MealTicket", "Red Skull",
+    "Orichalcum", "Vajra", "Oddly Smooth Stone", "Bronze Scales", "Centennial Puzzle",
+    "Self Forming Clay", "Blood Vial", "Akabeko", "Bag of Marbles", "Ginger", "Turnip",
+    "Medical Kit", "OrangePellets", "ClockworkSouvenir", "TheAbacus", "Champion Belt", "Magic Flower",
+})
+
+POTION_KEEP_SCORE = {
+    "FairyPotion": 100, "GhostInAJar": 96, "GamblersBrew": 92, "CultistPotion": 90,
+    "DuplicationPotion": 88, "LiquidMemories": 86, "HeartOfIron": 84, "EntropicBrew": 82,
+    "Swift Potion": 78, "Ancient Potion": 76, "Dexterity Potion": 75, "Strength Potion": 74,
+    "EssenceOfSteel": 72, "BlessingOfTheForge": 70, "Regen Potion": 68, "LiquidBronze": 66,
+    "Energy Potion": 64, "DistilledChaos": 62, "PowerPotion": 60, "BloodPotion": 58,
+    "Fruit Juice": 55, "SneckoOil": 54, "ElixirPotion": 50, "SpeedPotion": 48,
+    "SteroidPotion": 48, "Block Potion": 46, "AttackPotion": 44, "SkillPotion": 44,
+    "ColorlessPotion": 42, "Fire Potion": 36, "Explosive Potion": 36, "FearPotion": 34,
+    "Weak Potion": 32, "SmokeBomb": 20,
+}
+
+# GameAction(RTYPE_CARD, idx1=0, idx2=5): skip ONLY card pack 0 (triggers Singing Bowl + preserves Prayer Wheel 2nd pack!)
+SKIP_CARD_PACK0_BITS = (RTYPE_CARD << 27) | (5 << 8) | 0
 
 
 def require_lightspeed():
@@ -135,6 +196,41 @@ class LightspeedIroncladEnv:
             "hp_loss": max(0, hp_before - hp_after),
         })
 
+    def _maybe_manage_potions(self, snap, dropped_potions=()):
+        """Drink immediate meta-potions (Fruit Juice / Blood Potion when hurt) or swap weak held
+        potions for strictly stronger drops using native GameContext potion methods."""
+        if not hasattr(self.gc, "rl_drink_potion") or not hasattr(self.gc, "rl_discard_potion"):
+            return False
+        potions = snap.get("potions") or ()
+        has_slot = any(p["id"] == "Potion Slot" for p in potions)
+        hp_ratio = snap["cur_hp"] / max(1, snap["max_hp"])
+        # Drink Fruit Juice immediately when slots are full or entering Act 3/4 (frees a combat slot + raises Max HP!).
+        for idx, p in enumerate(potions):
+            pid = p["id"]
+            if pid == "Fruit Juice" and (not has_slot or snap["act"] >= 3):
+                self.gc.rl_drink_potion(idx)
+                return True
+            if pid == "BloodPotion" and (not has_slot or snap["floor"] >= 53) and hp_ratio <= 0.78:
+                self.gc.rl_drink_potion(idx)
+                return True
+        # If slots are full and a strictly stronger potion dropped, discard the weakest held potion.
+        if not has_slot and dropped_potions:
+            best_drop = max((POTION_KEEP_SCORE.get(pid, 35) for pid in dropped_potions), default=0)
+            weakest_idx = -1
+            weakest_score = 999
+            for idx, p in enumerate(potions):
+                pid = p["id"]
+                if pid in {"Potion Slot", "FairyPotion"}:
+                    continue
+                sc = POTION_KEEP_SCORE.get(pid, 35)
+                if sc < weakest_score:
+                    weakest_score = sc
+                    weakest_idx = idx
+            if weakest_idx >= 0 and best_drop >= weakest_score + 12:
+                self.gc.rl_discard_potion(weakest_idx)
+                return True
+        return False
+
     def _auto_step_trivial(self, snap):
         """Auto-claim non-strategic forced rewards (gold, relics, emerald key, chest open)
         so RL focuses on strategic decisions (MAP, CARD_REWARD, SHOP, REST, BOSS_REWARD, EVENT, GRID).
@@ -149,22 +245,30 @@ class LightspeedIroncladEnv:
             open_act = next((a for a in actions if a["idx1"] == 0), actions[0])
             self.gc.rl_execute_action(open_act["bits"])
             return True
-        # Inside COMBAT_REWARD (2), auto-claim gold, emerald key, sapphire key (when A20 & missing),
-        # free relics (when not competing with sapphire key), and potions (when a slot is open).
+        # Inside COMBAT_REWARD (2), auto-claim gold, emerald key, smart sapphire key vs high-tier chest relics,
+        # free relics, and potions (with Fruit Juice / Blood Potion drinking + weak-potion swapping!).
         if screen_code == 2:
             rw = snap["rewards"]
+            if self._maybe_manage_potions(snap, rw.get("potions") or ()):
+                return True
             has_slot = any(p["id"] == "Potion Slot" for p in snap["potions"])
-            # Priority 1: A20 mandatory emerald/sapphire key
-            if self.ascension == 20 and (rw["emerald_key"] or (rw["sapphire_key"] and not snap["blue_key"])):
+            # Priority 1: A20 mandatory emerald key (always) + smart sapphire key:
+            # Never throw away an S/A-tier chest relic in Act 1 or Act 2 when later guaranteed chests exist!
+            take_sapphire = False
+            if self.ascension == 20 and rw["sapphire_key"] and not snap["blue_key"]:
+                chest_relic = rw["relics"][-1] if rw.get("relics") else None
+                if snap["act"] >= 3 or chest_relic not in HIGH_VALUE_CHEST_RELICS:
+                    take_sapphire = True
+            if self.ascension == 20 and (rw["emerald_key"] or take_sapphire):
                 key_act = next((a for a in actions if a["rtype"] == RTYPE_KEY), None)
                 if key_act is not None:
                     self.gc.rl_execute_action(key_act["bits"])
                     return True
-            # Priority 2: free gold / free relic (if no sapphire key conflict) / free potion if slot available
+            # Priority 2: free gold / free relic / free potion if slot available
             for rtype in (RTYPE_GOLD, RTYPE_RELIC, RTYPE_POTION):
                 if rtype == RTYPE_POTION and not has_slot:
                     continue
-                if rtype == RTYPE_RELIC and rw["sapphire_key"] and self.ascension == 20 and not snap["blue_key"]:
+                if rtype == RTYPE_RELIC and take_sapphire:
                     continue
                 act = next((a for a in actions if a["rtype"] == rtype), None)
                 if act is not None:
@@ -212,10 +316,10 @@ class LightspeedIroncladEnv:
                 if match is not None:
                     actions.append({"action": "choose", "index": len(actions), "label": card["name"]})
                     action_bits.append(match["bits"])
-            skip_act = next((a for a in raw_actions if a["rtype"] == RTYPE_SKIP), None)
-            if skip_act is not None:
-                actions.append({"action": "skip"})
-                action_bits.append(skip_act["bits"])
+            # Use SKIP_CARD_PACK0_BITS (idx1=0, idx2=5) so Singing Bowl triggers (+2 Max HP)
+            # AND Prayer Wheel's 2nd card pack is NOT skipped!
+            actions.append({"action": "skip"})
+            action_bits.append(SKIP_CARD_PACK0_BITS)
         elif screen_code == 5:  # MAP
             screen = "MAP"
             screen_state = {"next_nodes": snap["next_nodes"], "boss_available": snap["boss_available"]}

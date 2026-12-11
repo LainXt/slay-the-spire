@@ -192,12 +192,16 @@ class CanonicalIdAndAuditTest(TestCase):
         silent_policy = RLPolicy(model48, meta={"character": "THE_SILENT"})
         self.assertIsNotNone(silent_policy.choose(silent_state, options))
 
-        # Verify legacy 36-dim Ironclad checkpoint loads cleanly with 48-dim encoder!
-        legacy_ckpt = DEFAULT_POLICY_DIR / "rl_ironclad_a20.pt"
-        if legacy_ckpt.is_file():
-            legacy_model, _ = OutOfCombatNet.load_checkpoint(legacy_ckpt)
-            self.assertEqual(legacy_model.global_dim, 36)
-            idx, _, _ = legacy_model.select_action(enc, deterministic=True)
+        # Verify backward compatibility with 36-dim legacy checkpoints AND current rl_ironclad_a20.pt!
+        legacy36 = OutOfCombatNet(d_model=64, emb_dim=16, global_dim=36)
+        idx36, _, _ = legacy36.select_action(enc, deterministic=True)
+        self.assertIn(idx36, {0, 1, 2})
+
+        ironclad_ckpt = DEFAULT_POLICY_DIR / "rl_ironclad_a20.pt"
+        if ironclad_ckpt.is_file():
+            loaded_model, _ = OutOfCombatNet.load_checkpoint(ironclad_ckpt)
+            self.assertIn(loaded_model.global_dim, {36, GLOBAL_DIM})
+            idx, _, _ = loaded_model.select_action(enc, deterministic=True)
             self.assertIn(idx, {0, 1, 2})
 
     def test_combat_net_4char_features_and_legacy_compatibility(self):

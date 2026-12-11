@@ -222,16 +222,26 @@ def rest_rule(state, scores):
         return None
     max_hp = max(1, state["max_hp"])
     effective_hp = state["current_hp"]
-    before_boss = state.get("floor", 0) in {15, 32, 49}
-    if before_boss and "Pantograph" in relics:
+    floor = state.get("floor", 0)
+    before_boss = floor in {15, 32, 49, 53}
+    if floor in {15, 32, 49} and "Pantograph" in relics:
         effective_hp = min(max_hp, effective_hp + 25)
     hp = effective_hp / max_hp
     # Raise safety threshold slightly if recent fights in this act have been bleeding HP.
     history = state.get("decision", {}).get("context", {}).get("combat_history") or ()
     recent = [e["hp_loss"] for e in history[-3:] if e.get("act") == state.get("act", 1) and isinstance(e.get("hp_loss"), (int, float))]
     bleeding = bool(recent) and (sum(recent) / len(recent)) >= 16
-    low_band = 0.48 if bleeding else 0.40
-    boss_band = 0.65 if bleeding else 0.60
+    low_band = 0.52 if (bleeding or state.get("act", 1) >= 2) else 0.42
+    if floor == 53:
+        boss_band = 0.80
+    elif floor in {32, 49}:
+        boss_band = 0.76 if bleeding else 0.72
+    elif floor == 15 and state.get("act_boss") == "Hexaghost":
+        # Hexaghost Turn 2 Divider scales with current HP (floor(hp/12)+1): resting above 45% HP
+        # increases incoming damage while sacrificing a crucial offensive upgrade!
+        boss_band = 0.44
+    else:
+        boss_band = 0.66 if bleeding else 0.62
     if hp < low_band or (before_boss and hp < boss_band):
         return rest_actions["choose:rest"]
     return None
@@ -295,6 +305,10 @@ def baseline_action(state, models, area, scores):
             return value + prior + heart.get(option["token"], 0), option["token"] == "skip"
 
         return max(contextual, key=rank)[0], "rules"
+    if contextual and state["screen_type"] == "EVENT":
+        vals = [score for _, score in contextual]
+        if max(vals) > min(vals):
+            return max(contextual, key=lambda item: item[1])[0], "rules"
     if area in models:
         keys = decision_keys(state)
         known = []
@@ -442,8 +456,6 @@ def event_score(state, option):
             return 2.6
     if screen == "EVENT" and command == "choose":
         label = token.partition(":")[2].strip()
-        if label in {"离开", "leave"}:
-            return 0
         if sum(a["action"] == "choose" for a in state["actions"]) == 1 and not any(
                 a["action"] in {"leave", "return", "skip", "cancel", "proceed"} for a in state["actions"]):
             return 1
@@ -500,16 +512,27 @@ def event_score(state, option):
                 deck = deck_counts(state)
                 if "Toxic Egg 2" in relics or deck["Well Laid Plans"] > 0 or deck["Burst"] > 0 or deck["Echo Form"] > 0:
                     return 4.5
+                # On A15+, Council of Ghosts only grants 3 unupgraded Ethereal Apparitions for -50% Max HP!
+                # Avoid dropping Ironclad to ~37 Max HP unless Toxic Egg / Pyramid / Barricade supports it.
+                if state.get("ascension_level", 0) >= 15 and state.get("class") == "IRONCLAD":
+                    if "Runic Pyramid" in relics or deck["Barricade"] > 0 or "Strange Spoon" in relics:
+                        return 2.2 if (max_hp >= 65 and deck["Feed"] == 0) else -1.5
+                    return -1.5
                 return 3.2 if (max_hp >= 50 and hp >= 22 and deck["Feed"] == 0) else -1.0
             if label in {"refuse", "拒绝"}:
-                return 1.0
+                return 1.5
+        if event == "Secret Portal":
+            # Never teleport straight to Act 3 Boss skipping Burning Elite, keys, relics, and campfires!
+            if label in {"leave", "离开"}:
+                return 5.0
+            return -10.0
         if event in {"Vampires", "Vampires(?)"}:
             deck = deck_counts(state)
             strikes = sum(copies for cid, copies in deck.items() if cid.startswith("Strike_"))
             if "blood vial" in label or "血瓶" in label:
                 return 3.8 if strikes >= 3 else 2.2
             if label in {"accept", "接受"}:
-                return 2.4 if (strikes >= 4 and deck["Feed"] == 0 and hp_ratio < 0.7 and state.get("class") != "WATCHER") else -1.5
+                return 2.6 if (strikes >= 4 and deck["Feed"] == 0 and hp_ratio < 0.85 and state.get("class") != "WATCHER") else -1.5
             if label in {"refuse", "拒绝"}:
                 return 1.5
         if event in {"Colosseum", "The Colosseum"}:
@@ -555,18 +578,106 @@ def event_score(state, option):
                 return 2.0 if hp_ratio >= 0.65 else -1.0
             if label in {"outrun", "逃跑"}:
                 return 3.0 if has_omamori else -2.0
+        if event == "Forgotten Altar":
+            sac_cost = round(max_hp * 0.35)
+            if "golden idol" in label or "神像" in label:
+                return 5.0
+            if label in {"sacrifice", "献祭"}:
+                return 2.2 if hp >= sac_cost + 18 else -10.0
+            if label in {"desecrate", "亵渎"}:
+                return 3.0 if has_omamori else 0.5
+        if event == "Knowing Skull":
+            # Never loop HP-draining options into death! Leave safely once low or after 1 grab.
+            if label in {"leave", "离开"}:
+                return 3.0 if hp < 45 else 1.5
+            if "pick me up" in label or "药水" in label:
+                has_slot = any(p.get("id") == "Potion Slot" for p in state.get("potions", ()))
+                return 2.6 if (has_slot and hp >= 45) else -5.0
+            if label in {"riches", "财富"}:
+                return 2.2 if hp >= 55 else -5.0
+            return -5.0
+        if event == "The Nest":
+            if "stay" in label or "排队" in label:
+                return 3.0 if hp >= 24 else -3.0
+            if "smash" in label or "抢" in label:
+                return 2.2
+        if event == "Mysterious Sphere":
+            if "open" in label or "打开" in label:
+                return 3.0 if hp_ratio >= 0.65 else -2.0
+            if label in {"leave", "离开"}:
+                return 1.2
+        if event == "Hypnotizing Colored Mushrooms":
+            if label in {"stomp", "踩"}:
+                return 3.2 if hp_ratio >= 0.50 else -1.0
+            if label in {"eat", "吃"}:
+                return 1.5
+        if event == "The Woman in Blue":
+            open_slots = sum(1 for p in state.get("potions", ()) if p.get("id") == "Potion Slot")
+            if "3 potion" in label:
+                return 3.2 if (open_slots >= 2 and state["gold"] >= 40) else 0.5
+            if "2 potion" in label:
+                return 2.8 if (open_slots >= 2 and state["gold"] >= 30) else 1.2
+            if "1 potion" in label:
+                return 2.4 if (open_slots >= 1 and state["gold"] >= 20) else 1.0
+            if label in {"leave", "离开"}:
+                return 0.2 if hp > 15 else -5.0
+        if event == "The Cleric":
+            if label in {"heal", "治疗"}:
+                return 4.0 if (hp_ratio < 0.65 and "Mark of the Bloom" not in relics) else 0.5
+            if label in {"purify", "净化"}:
+                return 3.4
+            if label in {"leave", "离开"}:
+                return 0.5
+        if event == "Old Beggar":
+            if "gold" in label or "金币" in label:
+                return 3.5 if state["gold"] >= 75 else -1.0
+            if label in {"leave", "离开"}:
+                return 0.5
+        if event == "Pleading Vagrant":
+            if "gold" in label or "金币" in label:
+                return 3.8 if state["gold"] >= 85 else -1.0
+            if label in {"rob", "抢劫"}:
+                return 2.8 if has_omamori else -1.5
+            if label in {"leave", "离开"}:
+                return 1.0
+        if event == "The Moai Head":
+            if "golden idol" in label:
+                return 3.2 if hp_ratio >= 0.6 else 1.5
+            if "jump" in label or "跳" in label:
+                return 3.8 if (hp_ratio < 0.50 and "Mark of the Bloom" not in relics) else -2.0
+            if label in {"leave", "离开"}:
+                return 1.0
+        if event == "Tomb of Lord Red Mask":
+            if "don" in label:
+                return 4.5
+            if "gold" in label:
+                return 3.2 if state["gold"] <= 140 else 0.5
+            if label in {"leave", "离开"}:
+                return 1.0
+        if event == "Dead Adventurer":
+            if label in {"search", "搜寻"}:
+                return 2.5 if hp_ratio >= 0.65 else -1.5
+            if label in {"leave", "离开"}:
+                return 1.0
+        if event in {"Sensory Stone", "SensoryStone"}:
+            if label == "recall 1":
+                return 2.6
+            if label == "recall 2":
+                return 2.9 if hp >= 30 else -1.0
+            if label == "recall 3":
+                return 3.1 if hp >= 45 else -2.0
         if event == "Cursed Tome":
             if label in {"read", "继续阅读", "take", "拿走"}:
-                return 3.2 if hp >= 30 else -2.0
-            if label in {"stop", "停止"}:
-                return 1.0
+                return 3.2 if hp >= 36 else -2.0
+            if label in {"stop", "停止", "leave", "离开"}:
+                return 1.2
         if event == "Winding Halls":
             if label in {"embrace madness", "拥抱疯狂"}:
-                return 2.2 if hp_ratio >= 0.6 else -1.5
+                return 2.2 if hp >= round(max_hp * 0.25) + 25 else -5.0
             if label in {"focus", "集中精神"}:
-                return 2.0 if (hp_ratio < 0.4 and "Mark of the Bloom" not in relics) else -2.0
+                return 2.4 if (hp_ratio < 0.45 and "Mark of the Bloom" not in relics) else -2.0
             if label in {"retrace your steps", "原路返回"}:
-                return 1.5
+                return 1.8
         if event in {"Upgrade Shrine", "Purifier", "Transmogrifier", "Duplicator", "Lab", "Bonfire Elementals"}:
             if label not in {"leave", "离开"}:
                 return 3.0
@@ -592,6 +703,8 @@ def event_score(state, option):
                     if card["id"].startswith(("Strike_", "Defend_")):
                         return 4
                     return 1 if card["copies"] > 1 else 0
+        if label in {"离开", "leave"}:
+            return 0
         # Unknown events still offer legal choices. Compare visible consequences;
         # leave scores zero above, so prefer it to an unquantified trade.
         detail = (text or label).casefold()

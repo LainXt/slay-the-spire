@@ -12,6 +12,7 @@
 #include "game/GameContext.h"
 #include "game/Neow.h"
 #include "sim/search/BattleScumSearcher2.h"
+#include "sim/search/CombatNN.h"
 #include "sim/search/GameAction.h"
 #include "sim/search/ScumSearchAgent2.h"
 
@@ -581,10 +582,210 @@ void register_rl_bindings(py::module_ &m, AgentClass &agent, GcClass &gameContex
         return trace;
     }, "Run MCTS combat search on the current battle and return expert (snapshot, chosen_bits) pairs.");
 
+    m.def("load_combat_nn", [](const std::string &path) {
+        return sts::search::CombatNN::globalInstance().loadFromFile(path);
+    }, "Load binary CombatPuctNet + RunWinNet weights into C++ BattleScumSearcher2.");
+
+    m.def("load_combat_nn_bytes", [](py::bytes buf) {
+        std::string s = buf;
+        return sts::search::CombatNN::globalInstance().loadFromBuffer(s.data(), s.size());
+    }, "Load binary CombatPuctNet + RunWinNet weights from raw bytes (Unicode-path safe).");
+
+    m.def("combat_nn_status", []() {
+        const auto &nn = sts::search::CombatNN::globalInstance();
+        py::dict d;
+        d["has_combat_net"] = nn.hasCombatNet;
+        d["has_run_net"] = nn.hasRunNet;
+        return d;
+    }, "Return whether C++ CombatNN policy/value and run-win networks are loaded.");
+
+    agent.def("play_battle_puct_data", [](sts::search::ScumSearchAgent2 &self, sts::GameContext &gc, int maxNodes) {
+        py::dict out;
+        py::list nodes;
+        out["won"] = false;
+        out["post_r"] = py::list();
+        out["nodes"] = nodes;
+        if (gc.outcome != sts::GameOutcome::UNDECIDED || gc.screenState != sts::ScreenState::BATTLE) {
+            return out;
+        }
+        sts::BattleContext bc;
+        bc.player.cc = gc.cc;
+        bc.init(gc);
+
+        std::vector<sts::search::Action> bestActions;
+        int bestOutcomePlayerHp = -1;
+        int bestOutcomePotions = -1;
+        double bestOutcomeValue = -1e18;
+        const int startHp = bc.player.curHp;
+        const int startPotions = bc.potionCount;
+        const bool isHeart = bc.encounter == sts::MonsterEncounter::THE_HEART;
+        const bool isShieldSpear = bc.encounter == sts::MonsterEncounter::SHIELD_AND_SPEAR;
+        const bool isBoss = sts::isBossEncounter(bc.encounter);
+        const bool isElite = sts::search::CombatNN::isEliteEncounterNN(bc.encounter);
+        const int targetMaxNodes = (isHeart || isShieldSpear || isBoss) ? (maxNodes * 2)
+                                 : isElite ? maxNodes
+                                 : std::max(4, maxNodes / 2);
+
+        struct RawNodeSample {
+            std::array<float, sts::search::CombatNN::G_DIM> g;
+            std::vector<std::array<float, sts::search::CombatNN::A_DIM>> a;
+            std::vector<float> pi;
+        };
+        std::vector<RawNodeSample> rawSamples;
+        int searchIter = 0;
+
+        while (bc.outcome == sts::Outcome::UNDECIDED && ++searchIter < 400) {
+            if (bestActions.empty()) {
+                bestOutcomePlayerHp = -1;
+                bestOutcomePotions = -1;
+                bestOutcomeValue = -1e18;
+            }
+            if (!isHeart && !isShieldSpear && !isBoss && !isElite && !bestActions.empty() &&
+                bestOutcomePlayerHp >= startHp && bestOutcomePotions >= startPotions &&
+                static_cast<int>(rawSamples.size()) >= 2) {
+                while (!bestActions.empty() && bc.outcome == sts::Outcome::UNDECIDED) {
+                    auto act = bestActions.back();
+                    bestActions.pop_back();
+                    act.execute(bc);
+                }
+                continue;
+            }
+            double mult = 1.0;
+            if (isHeart) mult = std::max(8.0, self.bossSimulationMultiplier * 2.0);
+            else if (isShieldSpear) mult = std::max(5.0, self.bossSimulationMultiplier * 1.25);
+            else if (isBoss) mult = self.bossSimulationMultiplier;
+            else if (isElite) mult = std::max(2.0, self.bossSimulationMultiplier * 0.5);
+            const std::int64_t simCount = static_cast<std::int64_t>(mult * self.simulationCountBase);
+
+            sts::search::BattleScumSearcher2 searcher(bc);
+            searcher.search(simCount);
+
+            if (searcher.outcomePlayerHp > 0 && !searcher.bestActionSequence.empty() &&
+                (bestOutcomePlayerHp <= 0 || searcher.bestActionValue > bestOutcomeValue)) {
+                bestActions = std::vector<sts::search::Action>(
+                    searcher.bestActionSequence.rbegin(),
+                    searcher.bestActionSequence.rend()
+                );
+                bestOutcomePlayerHp = searcher.outcomePlayerHp;
+                bestOutcomePotions = searcher.outcomeEndPotions;
+                bestOutcomeValue = searcher.bestActionValue;
+            }
+
+            // Record AlphaZero training target from MCTS root when in PLAYER_NORMAL with >= 2 legal actions!
+            if (static_cast<int>(rawSamples.size()) < targetMaxNodes &&
+                bc.inputState == sts::InputState::PLAYER_NORMAL &&
+                searcher.root.edges.size() >= 2 &&
+                searcher.root.simulationCount >= 20) {
+                RawNodeSample smp;
+                sts::search::CombatNN::extractGlobalFeatures(bc, smp.g);
+                const std::size_t k = searcher.root.edges.size();
+                smp.a.resize(k);
+                smp.pi.assign(k, 0.0f);
+
+                double visitSum = 0.0;
+                int bestEdgeIdx = 0;
+                double bestEdgeVal = -1e18;
+                const bool hasSol = (bestOutcomePlayerHp > 0 && !bestActions.empty());
+                const sts::search::Action solAct = hasSol ? bestActions.back() : sts::search::Action();
+                int solEdgeIdx = -1;
+
+                for (std::size_t i = 0; i < k; ++i) {
+                    const auto &edge = searcher.root.edges[i];
+                    sts::search::CombatNN::extractActionFeatures(bc, edge.action, smp.a[i]);
+                    const double v = static_cast<double>(std::max<std::int64_t>(0, edge.node.simulationCount));
+                    visitSum += v;
+                    if (edge.node.simulationCount > 0 && edge.node.maxEvaluation > bestEdgeVal) {
+                        bestEdgeVal = edge.node.maxEvaluation;
+                        bestEdgeIdx = static_cast<int>(i);
+                    }
+                    if (hasSol && edge.action == solAct) {
+                        solEdgeIdx = static_cast<int>(i);
+                    }
+                }
+                const int targetIdx = (solEdgeIdx >= 0) ? solEdgeIdx : bestEdgeIdx;
+                for (std::size_t i = 0; i < k; ++i) {
+                    const double v = static_cast<double>(std::max<std::int64_t>(0, searcher.root.edges[i].node.simulationCount));
+                    const double vp = visitSum > 0.0 ? (v / visitSum) : (1.0 / static_cast<double>(k));
+                    smp.pi[i] = static_cast<float>(0.55 * vp + ((static_cast<int>(i) == targetIdx) ? 0.45 : 0.0));
+                }
+                rawSamples.push_back(std::move(smp));
+            }
+
+            if (bestOutcomePlayerHp > 0 && !bestActions.empty()) {
+                const int maxSteps = (isHeart || isShieldSpear) ? std::min(4, self.stepsWithSolution)
+                                   : (isBoss || isElite) ? std::min(6, self.stepsWithSolution)
+                                   : self.stepsWithSolution;
+                for (int i = 0; i < maxSteps && !bestActions.empty() && bc.outcome == sts::Outcome::UNDECIDED; ++i) {
+                    auto act = bestActions.back();
+                    bestActions.pop_back();
+                    act.execute(bc);
+                }
+            } else {
+                const int oldSteps = self.stepsNoSolution;
+                if (isHeart || isShieldSpear || isBoss) self.stepsNoSolution = 1;
+                self.stepThroughSearchTree(bc, searcher);
+                self.stepsNoSolution = oldSteps;
+            }
+        }
+
+        const bool won = (bc.outcome == sts::Outcome::PLAYER_VICTORY);
+        out["won"] = won;
+        float fightZ = 0.0f;
+        if (won) {
+            int postHp = bc.player.curHp;
+            if (bc.player.hasRelic<sts::RelicId::BURNING_BLOOD>()) postHp = std::min(bc.player.maxHp, postHp + 6);
+            if (bc.player.hasRelic<sts::RelicId::BLACK_BLOOD>()) postHp = std::min(bc.player.maxHp, postHp + 12);
+            if (bc.player.hasRelic<sts::RelicId::MEAT_ON_THE_BONE>() && postHp <= bc.player.maxHp / 2) postHp = std::min(bc.player.maxHp, postHp + 12);
+            const float hpFrac = std::clamp(static_cast<float>(postHp) / std::max(1, bc.player.maxHp), 0.0f, 1.0f);
+            const float potBonus = (bc.potionCount >= startPotions) ? 0.12f : 0.0f;
+            fightZ = std::clamp(0.40f + 0.48f * hpFrac + potBonus, 0.0f, 1.0f);
+            std::array<float, sts::search::CombatNN::R_DIM> rf;
+            sts::search::CombatNN::extractPostBattleRunFeatures(bc, rf);
+            py::list rList;
+            for (float v : rf) rList.append(v);
+            out["post_r"] = rList;
+        }
+        for (const auto &smp : rawSamples) {
+            py::dict row;
+            py::list gList;
+            for (float v : smp.g) gList.append(v);
+            py::list aList;
+            for (const auto &av : smp.a) {
+                py::list one;
+                for (float v : av) one.append(v);
+                aList.append(one);
+            }
+            py::list piList;
+            for (float v : smp.pi) piList.append(v);
+            row["g"] = gList;
+            row["a"] = aList;
+            row["pi"] = piList;
+            row["z"] = fightZ;
+            nodes.append(row);
+        }
+        bc.exitBattle(gc);
+        return out;
+    }, py::arg("gc"), py::arg("max_nodes") = 12,
+       "Run MCTS battle search and return AlphaZero PUCT training nodes + post-battle run features.");
+
     gameContext.def("rl_snapshot", &rl_snapshot, "Return structured out-of-combat snapshot and legal actions.");
     gameContext.def("rl_execute_action", [](sts::GameContext &gc, std::uint32_t bits) {
         sts::search::GameAction(bits).execute(gc);
     }, "Execute an encoded sts::search::GameAction on this GameContext.");
+    gameContext.def("rl_drink_potion", [](sts::GameContext &gc, int idx) {
+        if (idx >= 0 && idx < gc.potionCapacity &&
+            gc.potions[idx] != sts::Potion::EMPTY_POTION_SLOT &&
+            gc.potions[idx] != sts::Potion::INVALID) {
+            gc.drinkPotionAtIdx(idx);
+        }
+    }, "Drink an out-of-combat potion (Fruit Juice / Blood Potion / Entropic Brew) by slot index.");
+    gameContext.def("rl_discard_potion", [](sts::GameContext &gc, int idx) {
+        if (idx >= 0 && idx < gc.potionCapacity &&
+            gc.potions[idx] != sts::Potion::EMPTY_POTION_SLOT &&
+            gc.potions[idx] != sts::Potion::INVALID) {
+            gc.discardPotionAtIdx(idx);
+        }
+    }, "Discard an out-of-combat potion by slot index so a stronger potion can be claimed.");
 }
 
 } // namespace sts_rl

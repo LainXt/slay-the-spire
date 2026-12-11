@@ -2,7 +2,7 @@
 
 from rl.encoder import encode_decision
 from rl.model import OutOfCombatNet
-from run_strategy import POTION_SHOP_VALUE, deck_counts, relic_ids
+from run_strategy import POTION_SHOP_VALUE, deck_counts, relic_ids, shop_score
 
 RL_SCREENS = {"MAP", "CARD_REWARD", "SHOP_SCREEN", "REST", "BOSS_REWARD", "EVENT", "GRID"}
 ACT4_HEART_POTIONS = frozenset({
@@ -93,7 +93,8 @@ def apply_policy_guardrails(state, eligible):
                     return safe[0], safe
                 eligible = safe
 
-    # 3. Act 4 final shop (Floor 54): buy an affordable high-impact Heart potion if a slot is open.
+    # 3. Act 4 final shop (Floor 54): leftover gold has zero value! Spend it on the best Heart potion,
+    #    relic, card, or Curse/Strike removal instead of leaving with unspent gold.
     if screen == "SHOP_SCREEN" and state.get("act") == 4:
         has_slot = any(p.get("id") == "Potion Slot" for p in state.get("potions", ()))
         if has_slot:
@@ -117,6 +118,17 @@ def apply_policy_guardrails(state, eligible):
                             best_pot = option
             if best_pot is not None:
                 return best_pot, eligible
+        best_opt = None
+        best_sc = 0.6
+        for option in eligible:
+            if option.get("action") != "choose":
+                continue
+            sc = shop_score(state, option)
+            if sc is not None and sc > best_sc:
+                best_sc = sc
+                best_opt = option
+        if best_opt is not None:
+            return best_opt, eligible
 
     return None, eligible
 

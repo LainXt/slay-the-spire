@@ -643,9 +643,9 @@ def _boss_card_bonus(state, card_id, deck):
             "Biased Cognition", "Core Surge", "Defragment", "Glacier", "Echo Form", "Capacitor", "Seek", "Fission", "Buffer", "Self Repair",
             "MentalFortress", "TalkToTheHand", "Adaptation", "Scrawl", "Vault", "InnerPeace", "FearNoEvil", "Tantrum", "Meditate",
         }:
-            bonus += 0.55 / (1 + deck[card_id])
-        if card_id in {"Flame Barrier", "Static Discharge", "Halt"} and deck[card_id] == 0:
-            bonus += 0.45
+            bonus += 0.75 / (1 + deck[card_id])
+        if card_id in {"Flame Barrier", "Static Discharge", "Halt", "Barricade", "Spot Weakness"} and deck[card_id] == 0:
+            bonus += 0.55
     return bonus
 
 
@@ -749,8 +749,8 @@ def card_value(state, card):
     elif character == "WATCHER":
         dilution = 0.085
     else:
-        dilution = 0.045
-    size_cap = 14 if character == "WATCHER" else 20
+        dilution = 0.052 if act >= 2 else 0.045
+    size_cap = 14 if character == "WATCHER" else (18 if act >= 2 else 20)
     value = -0.72 - 0.48 * deck[card_id] - max(0, size - size_cap) * dilution
 
     if card_id in DEPENDENCIES:
@@ -921,6 +921,7 @@ def shop_score(state, option):
     if option["action"] != "choose":
         return None
     inventory = state["screen_state"]
+    final_shop = state.get("act") == 4
     name = option["token"].removeprefix("choose:")
     if name == "purge" and inventory.get("purge_available"):
         deck = state["decision"]["context"].get("deck") or {}
@@ -929,8 +930,10 @@ def shop_score(state, option):
             if card["id"] not in {"AscendersBane", "CurseOfTheBell", "Necronomicurse"}
         ]
         if any(card.get("type") == "CURSE" for card in removable):
-            return 4.2
+            return 4.5 if final_shop else 4.2
         if any(card["id"].startswith(("Strike_", "Defend_")) for card in removable):
+            if final_shop:
+                return 1.65 - inventory["purge_cost"] / 1200
             if state.get("class") == "WATCHER":
                 return 2.1 - inventory["purge_cost"] / 160
             return 1.25 - inventory["purge_cost"] / 170
@@ -942,17 +945,28 @@ def shop_score(state, option):
                 continue
             if group == "cards":
                 value = card_value(state, item)
-                return None if value is None else value - item["price"] / 65
+                if value is None:
+                    return None
+                if final_shop:
+                    # Floor 54 is the last shop of the game: leftover gold has zero value!
+                    return value - item["price"] / 1200
+                return value - item["price"] / 65
             if group == "potions":
                 if not any(p["id"] == "Potion Slot" for p in state.get("potions", [])):
                     return None
                 value = POTION_SHOP_VALUE.get(item["id"], 0.8)
                 # Potions are worth more right before Act 1/2/3 bosses or Heart.
                 if state.get("floor", 0) in {14, 15, 31, 32, 48, 49, 53, 54}:
-                    value += 0.5
+                    value += 0.65
+                if final_shop:
+                    return value + 1.2 - item["price"] / 1200
                 return value - item["price"] / 65
             value = shop_relic_value(state, item["id"])
-            return None if value is None else value - item["price"] / 110
+            if value is None:
+                return (1.2 - item["price"] / 1200) if final_shop else None
+            if final_shop:
+                return value - item["price"] / 1200
+            return value - item["price"] / 110
     return None
 
 
@@ -968,28 +982,38 @@ def boss_relic_score(state, option):
     act = state.get("act", 1)
     cards = deck_cards_list(state)
 
+    cur_energy = base_energy(state)
+    # Entering Act 3 & Act 4 on 3 energy is the #1 source of late-game losses on Ironclad:
+    # strongly prioritize reliable 4th energy relics when still at 3 energy (especially after Act 2!).
+    need_energy = 1.15 if (cur_energy <= 3 and act >= 2) else (0.55 if cur_energy <= 3 else -0.35)
+
     if relic == "Velvet Choker":
         cheap = sum(deck[c] for c in (
             "Anger", "Offering", "Corruption", "Blade Dance", "Adrenaline",
             "Calculated Gamble", "Gash", "Scrape", "FlurryOfBlows", "Bloodletting", "Dropkick",
             "Acrobatics", "Prepared", "Tantrum", "InnerPeace", "FearNoEvil", "EmptyMind",
         ))
-        penalty = 2.5 if ("Dead Branch" in owned or deck["Corruption"] > 0 or state.get("class") == "WATCHER") else 0.0
-        return 2.9 - min(3, cheap) * .75 - penalty
+        penalty = 2.8 if ("Dead Branch" in owned or deck["Corruption"] > 0 or state.get("class") == "WATCHER") else 0.0
+        return 2.9 + need_energy * 0.5 - min(3, cheap) * .75 - penalty
     if relic == "Mark of Pain":
-        can_clear_wounds = deck["Evolve"] or deck["Second Wind"] or deck["Fiend Fire"] or "Medical Kit" in owned
-        return 3.3 if can_clear_wounds else 1.6
+        can_clear_wounds = deck["Evolve"] or deck["Second Wind"] or deck["Fiend Fire"] or deck["True Grit"] or deck["Burning Pact"] or "Medical Kit" in owned
+        return (3.5 if can_clear_wounds else 2.8) + need_energy
     if relic == "Runic Pyramid":
         # Snecko Eye + Runic Pyramid is a classic run-ending hand clog trap.
         if "Snecko Eye" in owned:
             return -3.0
-        bonus = 0.6 if (
-            deck["Fiend Fire"] or deck["Second Wind"] or deck["Corruption"] or deck["Offering"]
-            or deck["Wraith Form v2"] or deck["Catalyst"] or deck["Calculated Gamble"]
-            or deck["Biased Cognition"] or deck["Seek"]
-            or deck["Tantrum"] or deck["Adaptation"] or deck["MentalFortress"]
-        ) else 0.0
-        return 3.6 + bonus
+        enablers = (
+            deck["Fiend Fire"] + deck["Second Wind"] + deck["Corruption"] + deck["Offering"]
+            + deck["Bloodletting"] + deck["Seeing Red"] + deck["Burning Pact"]
+            + deck["Wraith Form v2"] + deck["Catalyst"] + deck["Calculated Gamble"]
+            + deck["Biased Cognition"] + deck["Seek"]
+            + deck["Tantrum"] + deck["Adaptation"] + deck["MentalFortress"]
+        )
+        # On 3-energy Ironclad without exhaust/energy enablers, Pyramid clogs hands badly.
+        if state.get("class") == "IRONCLAD":
+            base_pyr = 3.2 if cur_energy >= 4 else (2.7 if enablers >= 2 else 2.1)
+            return base_pyr + min(0.8, enablers * 0.25)
+        return 3.6 + (0.6 if enablers > 0 else 0.0)
     if relic == "Snecko Eye":
         if "Runic Pyramid" in owned:
             return -3.0
@@ -999,7 +1023,7 @@ def boss_relic_score(state, option):
         )
         zero_cost = sum(c.get("copies", 1) for c in cards if c.get("cost") == 0)
         watcher_penalty = 0.7 if state.get("class") == "WATCHER" and high_cost < 3 else 0.0
-        return 2.8 + min(1.5, high_cost * 0.35) - min(1.5, zero_cost * 0.3) - watcher_penalty
+        return 3.1 + min(1.5, high_cost * 0.35) - min(1.5, zero_cost * 0.3) - watcher_penalty
     if relic == "Coffee Dripper":
         sustain = (
             ("Burning Blood" in owned)
@@ -1011,29 +1035,29 @@ def boss_relic_score(state, option):
             + (deck["Feed"] > 0)
             + (deck["Self Repair"] > 0) * 2
         )
-        return 2.6 + min(1.3, sustain * 0.45) - (0.6 if "Regal Pillow" in owned else 0.0)
+        return 3.4 + need_energy + min(1.2, sustain * 0.35) - (0.5 if "Regal Pillow" in owned else 0.0)
     if relic == "Fusion Hammer":
-        return 3.6 if (deck["Apotheosis"] > 0 or deck["LessonLearned"] > 0) else 3.1
+        return (3.8 if (deck["Apotheosis"] > 0 or deck["LessonLearned"] > 0) else 3.3) + need_energy
     if relic == "Cursed Key":
         bonus = 0.7 if "Omamori" in owned else 0.0
         if state.get("keys", {}).get("sapphire") is False:
             bonus += 0.35
-        return 3.4 + bonus
+        return 3.5 + need_energy + bonus
     if relic == "Sozu":
-        penalty = 1.0 if (owned & {"White Beast Statue", "Potion Belt", "Toy Ornithopter", "SacredBark"} or deck["Venomology"] > 0) else 0.0
-        return 2.2 - penalty
+        penalty = 1.1 if (owned & {"White Beast Statue", "Potion Belt", "Toy Ornithopter", "SacredBark"} or deck["Venomology"] > 0) else 0.0
+        return 2.3 + need_energy * 0.6 - penalty
     if relic == "Ectoplasm":
         penalty = 0.9 if (owned & {"Membership Card", "Maw Bank", "Golden Idol", "The Courier"}) else 0.0
-        return (2.9 if act <= 1 else 2.2) - penalty
+        return (2.9 if act <= 1 else 2.3) + need_energy * 0.6 - penalty
     if relic == "Philosopher's Stone":
         # Extra enemy strength hurts badly against Byrds / Book of Stabbing / Heart without weak/disarm/frost.
         mitigation = deck["Disarm"] > 0 or deck["Flame Barrier"] > 0 or deck["PiercingWail"] > 0 or deck["Malaise"] > 0 or deck["Glacier"] > 0
-        return 3.1 if mitigation else 2.4
+        return (3.4 if mitigation else 2.9) + need_energy
     if relic == "Pandora's Box":
         basics = sum(copies for cid, copies in deck.items() if cid.startswith(("Strike_", "Defend_")))
-        return 1.2 + min(2.4, basics * 0.3)
+        return 1.3 + min(2.3, basics * 0.28)
     if relic == "Empty Cage":
-        return 2.9 if state.get("class") == "WATCHER" else 2.0
+        return 2.9 if state.get("class") == "WATCHER" else 1.7
     if relic == "WristBlade":
         return 3.2 if has_shiv_engine(deck, owned) else 1.5
     if relic == "HoveringKite":
@@ -1043,24 +1067,25 @@ def boss_relic_score(state, option):
     if relic == "VioletLotus":
         return 3.5 if has_stance_engine(deck, owned) else 2.5
     if relic == "Busted Crown":
-        return 0.4 if act == 1 else 1.8
+        return 0.4 if act == 1 else (2.0 + need_energy * 0.5)
     if relic == "SlaversCollar":
-        return 2.5 if act >= 2 else 1.9
+        return (3.1 if act >= 2 else 2.6) + need_energy * 0.85
+    if relic == "Runic Dome":
+        return 3.5 + need_energy
 
     return {
-        "Runic Dome": 3.0,
         "Black Blood": 2.4,
-        "Calling Bell": 2.2,
-        "Empty Cage": 2.0,
-        "Astrolabe": 2.6,
+        "Calling Bell": 1.6,
+        "Empty Cage": 1.7,
+        "Astrolabe": 2.1,
         "Tiny House": 1.1,
         "SacredBark": 2.1,
-        "Black Star": 2.5 if act == 1 else 1.5,
-        "Runic Cube": 2.9,
+        "Black Star": 2.4 if act == 1 else 1.5,
+        "Runic Cube": 2.6,
         "Ring of the Serpent": 2.8,
         "WristBlade": 1.4,
         "HoveringKite": 1.6,
-        "Nuclear Battery": 2.9,
+        "Nuclear Battery": 2.9 + need_energy * 0.7,
         "Inserter": 2.3,
         "FrozenCore": 2.6,
         "HolyWater": 2.1,
@@ -1149,11 +1174,12 @@ def path_score(state, path):
                 gold += 16.0
             reward = 3.4 if early and deck["damage"] < 2 else 1.4 - 2.3 * danger
         elif room == "E":
+            early_elite = (act == 1 and floor + distance <= 7)
             weak = (
-                max(0, 2 - deck["damage"]) if act == 1
+                max(0, (3 if early_elite else 2) - deck["damage"]) if act == 1
                 else max(0, 3 - deck["block"]) + (0 if deck["area"] else 1)
             )
-            base_loss = (26.0 if act == 1 else 35.0) + weak * 5.0 - min(2, potions) * 3.0 - (energy - 3) * 2.5 - sustain * 0.5
+            base_loss = (26.0 if act == 1 else (38.0 if act == 2 else 34.0)) + weak * 5.0 - min(2, potions) * 3.0 - (energy - 3) * 2.5 - sustain * 0.5
             if "PreservedInsect" in relics:
                 base_loss *= 0.75
             if "Sling" in relics:
@@ -1161,7 +1187,8 @@ def path_score(state, path):
             base_loss = max(8.0 if act >= 2 else 4.0, base_loss)
             net_loss = 0.5 * obs_elite + 0.5 * base_loss if obs_elite is not None else base_loss
             elite_bonus = 2.2 if "Black Star" in relics else 0.0
-            reward = 5.8 + elite_bonus - weak * 1.7 - max(0.0, net_loss + maximum * .32 - hp) * .45
+            cushion = 0.38 if act == 2 else 0.32
+            reward = 5.8 + elite_bonus - weak * (2.3 if early_elite else 1.7) - max(0.0, net_loss + maximum * cushion - hp) * .48
             hp = min(maximum, hp - net_loss)
             if "Meat on the Bone" in relics and hp <= maximum * 0.5 and hp > 0:
                 hp = min(maximum, hp + 12.0)
