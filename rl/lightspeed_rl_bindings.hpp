@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -13,6 +14,7 @@
 #include "game/Neow.h"
 #include "sim/search/BattleScumSearcher2.h"
 #include "sim/search/CombatNN.h"
+#include "sim/search/GpuMcts.h"
 #include "sim/search/GameAction.h"
 #include "sim/search/ScumSearchAgent2.h"
 
@@ -511,12 +513,13 @@ void register_rl_bindings(py::module_ &m, AgentClass &agent, GcClass &gameContex
         if (gc.outcome != sts::GameOutcome::UNDECIDED || gc.screenState != sts::ScreenState::BATTLE) {
             return;
         }
+        py::gil_scoped_release release;
         sts::BattleContext bc;
         bc.player.cc = gc.cc;
         bc.init(gc);
         self.playoutBattle(bc);
         bc.exitBattle(gc);
-    }, "Run MCTS combat search for the current battle only and return control to Python.");
+    }, "Run MCTS combat search (releasing GIL for multi-threaded GPU Batched MCTS) and return control to Python.");
 
     agent.def("play_battle_trace", [](sts::search::ScumSearchAgent2 &self, sts::GameContext &gc) {
         py::list trace;
@@ -581,6 +584,205 @@ void register_rl_bindings(py::module_ &m, AgentClass &agent, GcClass &gameContex
         bc.exitBattle(gc);
         return trace;
     }, "Run MCTS combat search on the current battle and return expert (snapshot, chosen_bits) pairs.");
+
+    m.def("gpu_broker_start", []() {
+        sts::search::GpuBatchBroker::global().start();
+    }, "Enable C++ Virtual-Loss Batched GPU MCTS broker.");
+
+    m.def("gpu_broker_stop", []() {
+        sts::search::GpuBatchBroker::global().stop();
+    }, "Disable C++ GPU MCTS broker and wake any waiting worker threads.");
+
+    m.def("gpu_broker_is_active", []() {
+        return sts::search::GpuBatchBroker::global().isActive();
+    }, "Return whether the C++ GPU MCTS broker is currently active.");
+
+    m.def("gpu_broker_poll_batch", [](int maxBatch, int targetBatch, double maxWaitMs) -> py::tuple {
+        std::vector<std::int32_t> intsBuf;
+        std::vector<float> floatsBuf;
+        int rows = 0;
+        std::uint64_t tok = 0;
+        {
+            py::gil_scoped_release release;
+            tok = sts::search::GpuBatchBroker::global().pollBatch(
+                maxBatch, targetBatch, maxWaitMs, intsBuf, floatsBuf, rows);
+        }
+        if (tok == 0 || rows == 0) {
+            return py::make_tuple(
+                std::uint64_t(0),
+                py::array_t<std::int32_t>(py::array::ShapeContainer{0, sts::search::GpuPackedSchema::INT_ROW_DIM}),
+                py::array_t<float>(py::array::ShapeContainer{0, sts::search::GpuPackedSchema::FLOAT_ROW_DIM}));
+        }
+        py::array_t<std::int32_t> intsArr(py::array::ShapeContainer{rows, sts::search::GpuPackedSchema::INT_ROW_DIM});
+        py::array_t<float> floatsArr(py::array::ShapeContainer{rows, sts::search::GpuPackedSchema::FLOAT_ROW_DIM});
+        std::memcpy(intsArr.mutable_data(), intsBuf.data(), intsBuf.size() * sizeof(std::int32_t));
+        std::memcpy(floatsArr.mutable_data(), floatsBuf.data(), floatsBuf.size() * sizeof(float));
+        return py::make_tuple(tok, intsArr, floatsArr);
+    }, py::arg("max_batch") = 256, py::arg("target_batch") = 128, py::arg("max_wait_ms") = 0.35,
+       "Poll a coalesced batch of MCTS leaf nodes for RTX 4060 FP16 evaluation.");
+
+    m.def("gpu_broker_complete_batch", [](std::uint64_t token, py::array_t<float, py::array::c_style | py::array::forcecast> outArr) {
+        auto info = outArr.request();
+        const int rows = (info.ndim >= 1) ? static_cast<int>(info.shape[0]) : 0;
+        const float *ptr = (rows > 0) ? static_cast<const float *>(info.ptr) : nullptr;
+        {
+            py::gil_scoped_release release;
+            sts::search::GpuBatchBroker::global().completeBatch(token, ptr, rows);
+        }
+    }, "Return RTX 4060 batch outputs to waiting C++ MCTS worker threads.");
+
+    agent.def("play_battle_gpu_data", [](sts::search::ScumSearchAgent2 &self, sts::GameContext &gc, int maxNodes) {
+        struct GpuRawSample {
+            std::array<std::int32_t, sts::search::GpuPackedSchema::INT_ROW_DIM> ints;
+            std::array<float, sts::search::GpuPackedSchema::FLOAT_ROW_DIM> floats;
+            std::array<float, sts::search::GpuPackedSchema::MAX_ACTIONS> pi;
+        };
+        std::vector<GpuRawSample> rawSamples;
+        bool won = false;
+        float fightZ = 0.0f;
+
+        if (gc.outcome == sts::GameOutcome::UNDECIDED && gc.screenState == sts::ScreenState::BATTLE) {
+            py::gil_scoped_release release;
+            sts::BattleContext bc;
+            bc.player.cc = gc.cc;
+            bc.init(gc);
+
+            std::vector<sts::search::Action> bestActions;
+            int bestOutcomePlayerHp = -1;
+            int bestOutcomePotions = -1;
+            double bestOutcomeValue = -1e18;
+            const int startHp = bc.player.curHp;
+            const int startPotions = bc.potionCount;
+            const bool isHeart = bc.encounter == sts::MonsterEncounter::THE_HEART;
+            const bool isShieldSpear = bc.encounter == sts::MonsterEncounter::SHIELD_AND_SPEAR;
+            const bool isBoss = sts::isBossEncounter(bc.encounter);
+            const bool isElite = sts::search::CombatNN::isEliteEncounterNN(bc.encounter);
+            const int targetMaxNodes = (isHeart || isShieldSpear || isBoss) ? (maxNodes * 2)
+                                     : isElite ? maxNodes
+                                     : std::max(4, maxNodes / 2);
+            std::vector<sts::search::Action> rootActs;
+            int searchIter = 0;
+
+            while (bc.outcome == sts::Outcome::UNDECIDED && ++searchIter < 400) {
+                if (bestActions.empty()) {
+                    bestOutcomePlayerHp = -1;
+                    bestOutcomePotions = -1;
+                    bestOutcomeValue = -1e18;
+                }
+                if (!isHeart && !isShieldSpear && !isBoss && !isElite && !bestActions.empty() &&
+                    bestOutcomePlayerHp >= startHp && bestOutcomePotions >= startPotions &&
+                    static_cast<int>(rawSamples.size()) >= 2) {
+                    while (!bestActions.empty() && bc.outcome == sts::Outcome::UNDECIDED) {
+                        auto act = bestActions.back();
+                        bestActions.pop_back();
+                        act.execute(bc);
+                    }
+                    continue;
+                }
+                double mult = 1.0;
+                if (isHeart) mult = std::max(10.0, self.bossSimulationMultiplier * 2.5);
+                else if (isShieldSpear) mult = std::max(6.0, self.bossSimulationMultiplier * 1.5);
+                else if (isBoss) mult = (bc.floorNum >= 50) ? std::max(6.0, self.bossSimulationMultiplier * 1.5) : self.bossSimulationMultiplier;
+                else if (isElite) mult = std::max(2.5, self.bossSimulationMultiplier * 0.625);
+                const std::int64_t simCount = static_cast<std::int64_t>(mult * self.simulationCountBase);
+
+                sts::search::BattleScumSearcher2 searcher(bc);
+                searcher.search(simCount);
+
+                if (searcher.outcomePlayerHp > 0 && !searcher.bestActionSequence.empty() &&
+                    (bestOutcomePlayerHp <= 0 || searcher.bestActionValue > bestOutcomeValue)) {
+                    bestActions = std::vector<sts::search::Action>(
+                        searcher.bestActionSequence.rbegin(),
+                        searcher.bestActionSequence.rend());
+                    bestOutcomePlayerHp = searcher.outcomePlayerHp;
+                    bestOutcomePotions = searcher.outcomeEndPotions;
+                    bestOutcomeValue = searcher.bestActionValue;
+                }
+
+                if (static_cast<int>(rawSamples.size()) < targetMaxNodes &&
+                    bc.inputState == sts::InputState::PLAYER_NORMAL &&
+                    searcher.root.edges.size() >= 2 &&
+                    searcher.root.simulationCount >= 20) {
+                    GpuRawSample smp;
+                    smp.pi.fill(0.0f);
+                    rootActs.clear();
+                    for (const auto &e : searcher.root.edges) rootActs.push_back(e.action);
+                    sts::search::extractGpuPackedRow(bc, rootActs, smp.ints.data(), smp.floats.data());
+
+                    const int k = std::min<int>(static_cast<int>(searcher.root.edges.size()), sts::search::GpuPackedSchema::MAX_ACTIONS);
+                    double visitSum = 0.0;
+                    int bestEdgeIdx = 0;
+                    double bestEdgeVal = -1e18;
+                    const bool hasSol = (bestOutcomePlayerHp > 0 && !bestActions.empty());
+                    const sts::search::Action solAct = hasSol ? bestActions.back() : sts::search::Action();
+                    int solEdgeIdx = -1;
+                    for (int i = 0; i < k; ++i) {
+                        const auto &edge = searcher.root.edges[i];
+                        visitSum += static_cast<double>(std::max<std::int64_t>(0, edge.node.simulationCount));
+                        if (edge.node.simulationCount > 0 && edge.node.maxEvaluation > bestEdgeVal) {
+                            bestEdgeVal = edge.node.maxEvaluation;
+                            bestEdgeIdx = i;
+                        }
+                        if (hasSol && edge.action == solAct) solEdgeIdx = i;
+                    }
+                    const int targetIdx = (solEdgeIdx >= 0) ? solEdgeIdx : bestEdgeIdx;
+                    for (int i = 0; i < k; ++i) {
+                        const double v = static_cast<double>(std::max<std::int64_t>(0, searcher.root.edges[i].node.simulationCount));
+                        const double vp = visitSum > 0.0 ? (v / visitSum) : (1.0 / static_cast<double>(k));
+                        smp.pi[i] = static_cast<float>(0.55 * vp + ((i == targetIdx) ? 0.45 : 0.0));
+                    }
+                    rawSamples.push_back(std::move(smp));
+                }
+
+                if (bestOutcomePlayerHp > 0 && !bestActions.empty()) {
+                    const int maxSteps = isHeart ? std::min(3, self.stepsWithSolution)
+                                       : (isShieldSpear || (isBoss && bc.floorNum >= 50)) ? std::min(4, self.stepsWithSolution)
+                                       : (isBoss || isElite) ? std::min(6, self.stepsWithSolution)
+                                       : self.stepsWithSolution;
+                    for (int i = 0; i < maxSteps && !bestActions.empty() && bc.outcome == sts::Outcome::UNDECIDED; ++i) {
+                        auto act = bestActions.back();
+                        bestActions.pop_back();
+                        act.execute(bc);
+                    }
+                } else {
+                    const int oldSteps = self.stepsNoSolution;
+                    if (isHeart || isShieldSpear || isBoss) self.stepsNoSolution = 1;
+                    self.stepThroughSearchTree(bc, searcher);
+                    self.stepsNoSolution = oldSteps;
+                }
+            }
+
+            won = (bc.outcome == sts::Outcome::PLAYER_VICTORY);
+            if (won) {
+                int postHp = bc.player.curHp;
+                if (bc.player.hasRelic<sts::RelicId::BURNING_BLOOD>()) postHp = std::min(bc.player.maxHp, postHp + 6);
+                if (bc.player.hasRelic<sts::RelicId::BLACK_BLOOD>()) postHp = std::min(bc.player.maxHp, postHp + 12);
+                if (bc.player.hasRelic<sts::RelicId::MEAT_ON_THE_BONE>() && postHp <= bc.player.maxHp / 2) postHp = std::min(bc.player.maxHp, postHp + 12);
+                const float hpFrac = std::clamp(static_cast<float>(postHp) / std::max(1, bc.player.maxHp), 0.0f, 1.0f);
+                const float potBonus = (bc.potionCount >= startPotions) ? 0.12f : 0.0f;
+                fightZ = std::clamp(0.40f + 0.48f * hpFrac + potBonus, 0.0f, 1.0f);
+            }
+            bc.exitBattle(gc);
+        }
+
+        const int n = static_cast<int>(rawSamples.size());
+        py::array_t<std::int32_t> intsArr(py::array::ShapeContainer{n, sts::search::GpuPackedSchema::INT_ROW_DIM});
+        py::array_t<float> floatsArr(py::array::ShapeContainer{n, sts::search::GpuPackedSchema::FLOAT_ROW_DIM});
+        py::array_t<float> piArr(py::array::ShapeContainer{n, sts::search::GpuPackedSchema::MAX_ACTIONS});
+        for (int i = 0; i < n; ++i) {
+            std::memcpy(intsArr.mutable_data(i, 0), rawSamples[i].ints.data(), sizeof(std::int32_t) * sts::search::GpuPackedSchema::INT_ROW_DIM);
+            std::memcpy(floatsArr.mutable_data(i, 0), rawSamples[i].floats.data(), sizeof(float) * sts::search::GpuPackedSchema::FLOAT_ROW_DIM);
+            std::memcpy(piArr.mutable_data(i, 0), rawSamples[i].pi.data(), sizeof(float) * sts::search::GpuPackedSchema::MAX_ACTIONS);
+        }
+        py::dict out;
+        out["won"] = won;
+        out["z_fight"] = fightZ;
+        out["ints"] = intsArr;
+        out["floats"] = floatsArr;
+        out["pi"] = piArr;
+        return out;
+    }, py::arg("gc"), py::arg("max_nodes") = 12,
+       "Run MCTS battle search (releasing GIL) and return packed numpy arrays for RTX 4060 GpuCombatNet training.");
 
     m.def("load_combat_nn", [](const std::string &path) {
         return sts::search::CombatNN::globalInstance().loadFromFile(path);

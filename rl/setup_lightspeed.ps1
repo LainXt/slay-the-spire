@@ -117,10 +117,27 @@ if ($bcText -match 'auto a = std::move\(actionQueue\.popFront\(\)\);\r?\n\s*a\(\
     Set-Content -Path $bcCpp -Value $bcText -Encoding UTF8 -NoNewline
 }
 
-# Install upgraded C++ combat search engine (AlphaZero Neural PUCT CombatNN, SP-MCTS Max-Backup,
-# Transposition Table dedup, GAMBLE/EXHAUST_MANY support, Grandmaster tactical playouts, Adaptive Panic Deep Search).
+# Make BattleContext debugging statics thread_local for 16-thread GPU/MCTS safety (idempotent).
+$bcH = Join-Path $ExternalDir "include\combat\BattleContext.h"
+$bcHText = Get-Content -Path $bcH -Raw -Encoding UTF8
+if ($bcHText -notmatch "thread_local int sum") {
+    $bcHText = $bcHText -replace 'extern BattleContext \*g_debug_bc;', 'extern thread_local BattleContext *g_debug_bc;'
+    $bcHText = $bcHText -replace 'inline static int sum = 0;', 'inline static thread_local int sum = 0;'
+    Set-Content -Path $bcH -Value $bcHText -Encoding UTF8 -NoNewline
+}
+$bcCpp = Join-Path $ExternalDir "src\combat\BattleContext.cpp"
+$bcText = Get-Content -Path $bcCpp -Raw -Encoding UTF8
+if ($bcText -match 'BattleContext \*g_debug_bc;' -and $bcText -notmatch 'thread_local BattleContext \*g_debug_bc;') {
+    $bcText = $bcText -replace 'BattleContext \*g_debug_bc;', 'thread_local BattleContext *g_debug_bc;'
+    Set-Content -Path $bcCpp -Value $bcText -Encoding UTF8 -NoNewline
+}
+
+# Install upgraded C++ combat search engine (AlphaZero Neural PUCT CombatNN v1+SPV2,
+# RTX 4060 GpuMcts Virtual-Loss Broker, SP-MCTS Max-Backup, Transposition Table dedup,
+# GAMBLE/EXHAUST_MANY support, Grandmaster tactical playouts, Smart Adaptive Panic Deep Search).
 $patchDir = Resolve-Path .\rl\cpp_patches
 Copy-Item -Force (Join-Path $patchDir "CombatNN.h") (Join-Path $ExternalDir "include\sim\search\CombatNN.h")
+Copy-Item -Force (Join-Path $patchDir "GpuMcts.h") (Join-Path $ExternalDir "include\sim\search\GpuMcts.h")
 Copy-Item -Force (Join-Path $patchDir "BattleScumSearcher2.h") (Join-Path $ExternalDir "include\sim\search\BattleScumSearcher2.h")
 Copy-Item -Force (Join-Path $patchDir "BattleScumSearcher2.cpp") (Join-Path $ExternalDir "src\sim\search\BattleScumSearcher2.cpp")
 Copy-Item -Force (Join-Path $patchDir "ScumSearchAgent2.cpp") (Join-Path $ExternalDir "src\sim\search\ScumSearchAgent2.cpp")
@@ -167,7 +184,7 @@ if (-not $hasCl) {
     $cmakeArgs += @(
         "-G", "Ninja",
         "-DCMAKE_MAKE_PROGRAM=$ninjaExe",
-        "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++",
+        "-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic",
         "-DPYBIND11_STRIP=OFF"
     )
 }

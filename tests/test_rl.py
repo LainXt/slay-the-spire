@@ -344,3 +344,43 @@ class RouteARLTest(TestCase):
             boss_relic_score(br_state, {"action": "choose", "index": 0}),
             boss_relic_score(br_state, {"action": "choose", "index": 2}),
         )
+
+    @skipUnless(TORCH_AVAILABLE, "PyTorch not installed in this Python environment")
+    def test_gpu_combat_net_and_spv2_binary_roundtrip(self):
+        import numpy as np
+        import torch
+        from rl.gpu_combat_net import FLOAT_ROW_DIM, INT_ROW_DIM, OUT_ROW_DIM, GpuCombatNet, GpuInferenceService
+        from rl.train_combat_puct_v2 import CombatPuctNetV2
+        from rl.lightspeed_env import LIGHTSPEED_AVAILABLE
+
+        with TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "gpu_test.pt"
+            net = GpuCombatNet()
+            net.save_checkpoint(ckpt, meta={"character": "IRONCLAD"})
+            svc = GpuInferenceService(ckpt, device="cpu", use_fp16=False, max_batch=16)
+            ints = np.zeros((4, INT_ROW_DIM), dtype=np.int32)
+            ints[:, 0] = 5
+            ints[:, 74] = 3
+            ints[:, 79] = 5
+            ints[:, 103] = 3
+            floats = np.zeros((4, FLOAT_ROW_DIM), dtype=np.float32)
+            out = svc.eval_packed(ints, floats)
+            self.assertEqual(out.shape, (4, OUT_ROW_DIM))
+            self.assertAlmostEqual(float(out[0, :3].sum()), 1.0, places=4)
+
+            v2 = CombatPuctNetV2()
+            logits, vf, vr = v2.forward_packed(torch.from_numpy(ints), torch.from_numpy(floats))
+            self.assertEqual(tuple(logits.shape), (4, 24))
+            self.assertEqual(tuple(vf.shape), (4,))
+            self.assertEqual(tuple(vr.shape), (4,))
+            spv2_path = Path(tmp) / "spv2.bin"
+            nbytes = v2.export_binary(spv2_path)
+            self.assertGreater(nbytes, 300_000)
+            if LIGHTSPEED_AVAILABLE:
+                import slaythespire as sts
+                self.assertTrue(sts.load_combat_nn_bytes(spv2_path.read_bytes()))
+                self.assertTrue(sts.combat_nn_status().get("has_combat_net"))
+                # Restore production SPV2 weights after synthetic round-trip
+                prod_v2 = DEFAULT_POLICY_DIR / "combat_puct_nn_v2.bin"
+                if prod_v2.is_file():
+                    self.assertTrue(sts.load_combat_nn_bytes(prod_v2.read_bytes()))

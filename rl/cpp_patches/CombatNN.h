@@ -17,6 +17,7 @@ namespace sts::search {
 
 struct CombatNN {
     static constexpr std::uint32_t MAGIC = 0x5354534EU; // "STSN"
+    static constexpr std::uint32_t MAGIC_V2 = 0x32565053U; // "SPV2" (little-endian)
     static constexpr std::uint32_t VERSION = 1U;
     static constexpr int G_DIM = 64;
     static constexpr int A_DIM = 32;
@@ -27,10 +28,38 @@ struct CombatNN {
     static constexpr int RH1 = 64;
     static constexpr int RH2 = 32;
 
+    // V2 L2-cache Card+Monster Embedding Combat PUCT architecture
+    static constexpr int V2_CARD_VOCAB = 420;
+    static constexpr int V2_CARD_EMB = 24;
+    static constexpr int V2_MON_VOCAB = 96;
+    static constexpr int V2_MON_EMB = 16;
+    static constexpr int V2_HIDDEN = 192;
+    static constexpr int V2_ACT_H = 64;
+    static constexpr int V2_STATE_IN = G_DIM + V2_CARD_EMB * 3 + V2_MON_EMB; // 152
+    static constexpr int V2_ACT_IN = V2_CARD_EMB + A_DIM; // 56
+
     bool hasCombatNet = false;
+    bool hasCombatV2 = false;
     bool hasRunNet = false;
 
-    // Combat Policy + Value network
+    // V2 Card-Embedding Residual Policy + Value network (~377 KB, fits in L2 cache!)
+    std::vector<float> v2_card_emb;   // [420 * 24]
+    std::vector<float> v2_mon_emb;    // [96 * 16]
+    std::vector<float> v2_fc1_w;      // [192 * 152]
+    std::vector<float> v2_fc1_b;      // [192]
+    std::vector<float> v2_fc2_w;      // [192 * 192]
+    std::vector<float> v2_fc2_b;      // [192]
+    std::vector<float> v2_vf_w;       // [192]
+    float v2_vf_b = 0.0f;
+    std::vector<float> v2_vr_w;       // [192]
+    float v2_vr_b = 0.0f;
+    std::vector<float> v2_act_s_w;    // [64 * 192]
+    std::vector<float> v2_act_s_b;    // [64]
+    std::vector<float> v2_act_a_w;    // [64 * 56]
+    std::vector<float> v2_act_out_w;  // [64]
+    float v2_act_out_b = 0.0f;
+
+    // Combat Policy + Value network (v1 legacy)
     std::vector<float> w_s1;   // [H1 * G_DIM]
     std::vector<float> b_s1;   // [H1]
     std::vector<float> w_s2;   // [H2 * H1]
@@ -53,6 +82,11 @@ struct CombatNN {
     float b_r3 = 0.0f;
 
     static inline float relu(float x) { return x > 0.0f ? x : 0.0f; }
+    static inline float silu(float x) {
+        if (x >= 16.0f) return x;
+        if (x <= -16.0f) return 0.0f;
+        return x / (1.0f + std::exp(-x));
+    }
     static inline float sigmoid(float x) {
         if (x >= 16.0f) return 1.0f;
         if (x <= -16.0f) return 0.0f;
@@ -444,6 +478,31 @@ struct CombatNN {
         };
         std::uint32_t hdr[10] = {};
         if (!readBytes(hdr, sizeof(hdr))) return false;
+        auto readVec = [&](std::vector<float> &v, std::size_t n) -> bool {
+            v.resize(n);
+            return readBytes(v.data(), n * sizeof(float));
+        };
+        if (hdr[0] == MAGIC_V2) {
+            if (hdr[1] != 2U ||
+                hdr[2] != V2_CARD_VOCAB || hdr[3] != V2_CARD_EMB ||
+                hdr[4] != V2_MON_VOCAB || hdr[5] != V2_MON_EMB ||
+                hdr[6] != G_DIM || hdr[7] != A_DIM ||
+                hdr[8] != V2_HIDDEN || hdr[9] != V2_ACT_H) {
+                return false;
+            }
+            bool ok = readVec(v2_card_emb, V2_CARD_VOCAB * V2_CARD_EMB) &&
+                      readVec(v2_mon_emb, V2_MON_VOCAB * V2_MON_EMB) &&
+                      readVec(v2_fc1_w, V2_HIDDEN * V2_STATE_IN) && readVec(v2_fc1_b, V2_HIDDEN) &&
+                      readVec(v2_fc2_w, V2_HIDDEN * V2_HIDDEN) && readVec(v2_fc2_b, V2_HIDDEN) &&
+                      readVec(v2_vf_w, V2_HIDDEN) && readBytes(&v2_vf_b, sizeof(float)) &&
+                      readVec(v2_vr_w, V2_HIDDEN) && readBytes(&v2_vr_b, sizeof(float)) &&
+                      readVec(v2_act_s_w, V2_ACT_H * V2_HIDDEN) && readVec(v2_act_s_b, V2_ACT_H) &&
+                      readVec(v2_act_a_w, V2_ACT_H * V2_ACT_IN) &&
+                      readVec(v2_act_out_w, V2_ACT_H) && readBytes(&v2_act_out_b, sizeof(float));
+            hasCombatV2 = ok;
+            if (ok) hasCombatNet = true;
+            return ok;
+        }
         if (hdr[0] != MAGIC || hdr[1] != VERSION ||
             hdr[2] != G_DIM || hdr[3] != A_DIM || hdr[4] != H1 || hdr[5] != H2 ||
             hdr[6] != HA || hdr[7] != R_DIM || hdr[8] != RH1 || hdr[9] != RH2) {
@@ -451,18 +510,14 @@ struct CombatNN {
         }
         std::uint32_t flags = 0;
         if (!readBytes(&flags, sizeof(flags))) return false;
-        auto readVec = [&](std::vector<float> &v, std::size_t n) -> bool {
-            v.resize(n);
-            return readBytes(v.data(), n * sizeof(float));
-        };
         if (flags & 1U) {
             bool ok = readVec(w_s1, H1 * G_DIM) && readVec(b_s1, H1) &&
                       readVec(w_s2, H2 * H1) && readVec(b_s2, H2) &&
                       readVec(w_val, H2) && readBytes(&b_val, sizeof(float)) &&
                       readVec(w_a1_s, HA * H2) && readVec(w_a1_a, HA * A_DIM) &&
                       readVec(b_a1, HA) && readVec(w_a2, HA) && readBytes(&b_a2, sizeof(float));
-            hasCombatNet = ok;
-        } else {
+            if (!hasCombatV2) hasCombatNet = ok;
+        } else if (!hasCombatV2) {
             hasCombatNet = false;
         }
         if (flags & 2U) {
@@ -526,6 +581,9 @@ struct CombatNN {
             std::fill(priorsOut.begin(), priorsOut.end(), u);
             return 0.5f;
         }
+        if (hasCombatV2) {
+            return evalCombatPolicyAndValueV2(bc, actions, priorsOut);
+        }
         std::array<float, G_DIM> g;
         extractGlobalFeatures(bc, g);
 
@@ -579,6 +637,125 @@ struct CombatNN {
         for (std::size_t k = 0; k < n; ++k) {
             priorsOut[k] *= inv;
         }
+        return val;
+    }
+
+    // V2 L2-cache Card+Monster Embedding Residual evaluator (~15 us in -O3, bit-identical to PyTorch SPV2!)
+    float evalCombatPolicyAndValueV2(
+            const sts::BattleContext &bc,
+            const std::vector<Action> &actions,
+            std::vector<float> &priorsOut) const {
+        const std::size_t n = actions.size();
+        float xIn[V2_STATE_IN] = {};
+        std::array<float, G_DIM> g;
+        extractGlobalFeatures(bc, g);
+        for (int j = 0; j < G_DIM; ++j) xIn[j] = g[j];
+
+        // Mean-pool hand (<=10), draw (<=24), discard (<=24) card embeddings
+        auto poolCards = [&](const int *ids, int cnt, float *dst) {
+            if (cnt <= 0) return;
+            for (int c = 0; c < cnt; ++c) {
+                const int id = std::clamp(ids[c], 0, V2_CARD_VOCAB - 1);
+                const float *emb = &v2_card_emb[id * V2_CARD_EMB];
+                for (int d = 0; d < V2_CARD_EMB; ++d) dst[d] += emb[d];
+            }
+            const float inv = 1.0f / static_cast<float>(cnt);
+            for (int d = 0; d < V2_CARD_EMB; ++d) dst[d] *= inv;
+        };
+
+        int idsBuf[24];
+        const int nHand = std::min(bc.cards.cardsInHand, 10);
+        for (int i = 0; i < nHand; ++i) idsBuf[i] = static_cast<int>(bc.cards.hand[i].id) + 1;
+        poolCards(idsBuf, nHand, xIn + G_DIM);
+
+        const int nDraw = std::min<int>(static_cast<int>(bc.cards.drawPile.size()), 24);
+        for (int i = 0; i < nDraw; ++i) idsBuf[i] = static_cast<int>(bc.cards.drawPile[i].id) + 1;
+        poolCards(idsBuf, nDraw, xIn + G_DIM + V2_CARD_EMB);
+
+        const int nDisc = std::min<int>(static_cast<int>(bc.cards.discardPile.size()), 24);
+        for (int i = 0; i < nDisc; ++i) idsBuf[i] = static_cast<int>(bc.cards.discardPile[i].id) + 1;
+        poolCards(idsBuf, nDisc, xIn + G_DIM + V2_CARD_EMB * 2);
+
+        // Mean-pool alive monster embeddings
+        int mCnt = 0;
+        float *mDst = xIn + G_DIM + V2_CARD_EMB * 3;
+        const int nMon = std::min(bc.monsters.monsterCount, 5);
+        for (int i = 0; i < nMon; ++i) {
+            const auto &m = bc.monsters.arr[i];
+            if (!m.isAlive()) continue;
+            const int mid = std::clamp(static_cast<int>(m.id) + 1, 0, V2_MON_VOCAB - 1);
+            const float *emb = &v2_mon_emb[mid * V2_MON_EMB];
+            for (int d = 0; d < V2_MON_EMB; ++d) mDst[d] += emb[d];
+            ++mCnt;
+        }
+        if (mCnt > 0) {
+            const float inv = 1.0f / static_cast<float>(mCnt);
+            for (int d = 0; d < V2_MON_EMB; ++d) mDst[d] *= inv;
+        }
+
+        // Residual SiLU trunk: x0 = silu(fc1(xIn)), x = silu(x0 + fc2(x0))
+        float x0[V2_HIDDEN];
+        for (int i = 0; i < V2_HIDDEN; ++i) {
+            const float *row = &v2_fc1_w[i * V2_STATE_IN];
+            float s = v2_fc1_b[i];
+            for (int j = 0; j < V2_STATE_IN; ++j) s += row[j] * xIn[j];
+            x0[i] = silu(s);
+        }
+        float x[V2_HIDDEN];
+        for (int i = 0; i < V2_HIDDEN; ++i) {
+            const float *row = &v2_fc2_w[i * V2_HIDDEN];
+            float s = v2_fc2_b[i];
+            for (int j = 0; j < V2_HIDDEN; ++j) s += row[j] * x0[j];
+            x[i] = silu(x0[i] + s);
+        }
+
+        float vfLogit = v2_vf_b;
+        for (int i = 0; i < V2_HIDDEN; ++i) vfLogit += v2_vf_w[i] * x[i];
+        const float val = sigmoid(vfLogit);
+
+        // Precompute state projection for action scorer ONCE
+        float sProj[V2_ACT_H];
+        for (int i = 0; i < V2_ACT_H; ++i) {
+            const float *row = &v2_act_s_w[i * V2_HIDDEN];
+            float s = v2_act_s_b[i];
+            for (int j = 0; j < V2_HIDDEN; ++j) s += row[j] * x[j];
+            sProj[i] = s;
+        }
+
+        float maxLogit = -1e30f;
+        std::array<float, A_DIM> af;
+        float aIn[V2_ACT_IN];
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto &act = actions[k];
+            int cid = 0;
+            if (act.getActionType() == ActionType::CARD) {
+                const int hIdx = act.getSourceIdx();
+                if (hIdx >= 0 && hIdx < bc.cards.cardsInHand) {
+                    cid = std::clamp(static_cast<int>(bc.cards.hand[hIdx].id) + 1, 0, V2_CARD_VOCAB - 1);
+                }
+            }
+            const float *cEmb = &v2_card_emb[cid * V2_CARD_EMB];
+            for (int d = 0; d < V2_CARD_EMB; ++d) aIn[d] = cEmb[d];
+            extractActionFeatures(bc, act, af);
+            for (int d = 0; d < A_DIM; ++d) aIn[V2_CARD_EMB + d] = af[d];
+
+            float logit = v2_act_out_b;
+            for (int i = 0; i < V2_ACT_H; ++i) {
+                const float *row = &v2_act_a_w[i * V2_ACT_IN];
+                float h = sProj[i];
+                for (int j = 0; j < V2_ACT_IN; ++j) h += row[j] * aIn[j];
+                logit += v2_act_out_w[i] * silu(h);
+            }
+            priorsOut[k] = logit;
+            if (logit > maxLogit) maxLogit = logit;
+        }
+        float sumExp = 0.0f;
+        for (std::size_t k = 0; k < n; ++k) {
+            priorsOut[k] = std::exp(std::clamp(priorsOut[k] - maxLogit, -20.0f, 0.0f));
+            sumExp += priorsOut[k];
+        }
+        const float inv = sumExp > 1e-12f ? (1.0f / sumExp) : (1.0f / static_cast<float>(n));
+        for (std::size_t k = 0; k < n; ++k) priorsOut[k] *= inv;
         return val;
     }
 

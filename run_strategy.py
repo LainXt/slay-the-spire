@@ -799,6 +799,32 @@ def card_value(state, card):
     if card_id == "Disarm" and canonical_boss_id(state.get("act_boss")) in {"Hexaghost", "The Guardian", "The Champ"}:
         value += 1.0 / (1 + deck[card_id])
 
+    # Ironclad Heart Win-Condition Balance: if we already assembled a strong Block/Exhaust engine
+    # (Barricade/Entrench/Corruption/Feel No Pain/Impervious) with ZERO offensive scaling, strongly
+    # prioritize win-condition closers (Body Slam, Juggernaut, Demon Form, Spot Weakness, Limit Break)
+    # so we don't stall out against the Heart's Turn 10+ strength scaling!
+    if character == "IRONCLAD" and act >= 2:
+        def_engine = (
+            deck["Barricade"] + deck["Entrench"] + deck["Corruption"]
+            + deck["Feel No Pain"] + deck["Impervious"] + deck["Second Wind"]
+        )
+        off_scaling = (
+            deck["Body Slam"] + deck["Juggernaut"] + deck["Demon Form"]
+            + deck["Limit Break"] + deck["Spot Weakness"] + deck["Inflame"]
+            + (1 if "Charon's Ashes" in relics or "Brimstone" in relics else 0)
+        )
+        if def_engine >= 2 and off_scaling == 0:
+            if card_id == "Body Slam" and (deck["Barricade"] + deck["Entrench"] >= 1):
+                value += 1.55
+            elif card_id == "Juggernaut" and (deck["Feel No Pain"] + deck["Barricade"] >= 1):
+                value += 1.25
+            elif card_id == "Demon Form":
+                value += 1.15
+            elif card_id == "Spot Weakness":
+                value += 1.0
+            elif card_id == "Limit Break" and (deck["Inflame"] + deck["Spot Weakness"] + deck["Demon Form"] >= 1 or bool(relics & {"Vajra", "Girya", "Du-Vu Doll", "Red Skull"})):
+                value += 1.0
+
     # Silent archetype synergies
     if character == "THE_SILENT":
         if has_poison_engine(deck, relics) and card_id in {"Catalyst", "Burst", "Bouncing Flask", "Noxious Fumes", "Corpse Explosion", "Crippling Poison"}:
@@ -933,10 +959,15 @@ def shop_score(state, option):
             return 4.5 if final_shop else 4.2
         if any(card["id"].startswith(("Strike_", "Defend_")) for card in removable):
             if final_shop:
-                return 1.65 - inventory["purge_cost"] / 1200
+                return 1.85 - inventory["purge_cost"] / 1200
             if state.get("class") == "WATCHER":
                 return 2.1 - inventory["purge_cost"] / 160
-            return 1.25 - inventory["purge_cost"] / 170
+            purge_cost = inventory["purge_cost"]
+            if purge_cost <= 50:
+                return 1.50
+            if state.get("act", 1) >= 3 and purge_cost <= 75:
+                return 1.35
+            return 1.25 - purge_cost / 170
         return None
     # The shop's choice indices omit unaffordable stock and can include purge at index zero.
     for group in ("cards", "relics", "potions"):
@@ -959,6 +990,15 @@ def shop_score(state, option):
                 if state.get("floor", 0) in {14, 15, 31, 32, 48, 49, 53, 54}:
                     value += 0.65
                 if final_shop:
+                    # Against the 800-HP Heart, flat 20-dmg Fire/Explosive potions are weak;
+                    # prioritize Ghost/Fairy/Liquid Bronze/Gambler's/Duplication/Scaling/Block potions!
+                    pid = item["id"]
+                    if pid in {"Fire Potion", "Explosive Potion", "FearPotion", "Weak Potion"}:
+                        return 0.35 - item["price"] / 1200
+                    if pid in {"GhostInAJar", "FairyPotion", "LiquidBronze", "GamblersBrew", "DuplicationPotion",
+                               "Strength Potion", "CultistPotion", "HeartOfIron", "Ancient Potion", "Dexterity Potion",
+                               "Block Potion", "Swift Potion", "PowerPotion", "EntropicBrew", "LiquidMemories"}:
+                        value += 0.75
                     return value + 1.2 - item["price"] / 1200
                 return value - item["price"] / 65
             value = shop_relic_value(state, item["id"])

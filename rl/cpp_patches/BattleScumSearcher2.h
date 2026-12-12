@@ -7,6 +7,7 @@
 
 #include "sim/search/Action.h"
 #include "sim/search/CombatNN.h"
+#include "sim/search/GpuMcts.h"
 
 #include <functional>
 #include <memory>
@@ -34,6 +35,8 @@ namespace sts::search {
             double maxEvaluation = -1e18;
             std::uint64_t stateHash = 0;
             float nnValue = -1.0f;
+            float nnRunValue = -1.0f;
+            std::int32_t virtualLoss = 0;
             std::vector<Edge> edges;
         };
 
@@ -68,6 +71,7 @@ namespace sts::search {
 
         // public methods
         void search(int64_t simulations);
+        void searchBatchedGpu(int64_t simulations, int batchSize = 16);
         void step();
 
         // private helpers

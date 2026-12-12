@@ -140,23 +140,37 @@ void search::ScumSearchAgent2::playoutBattle(BattleContext &bc) {
 
         double mult = 1.0;
         if (isHeart) {
-            mult = std::max(12.0, bossSimulationMultiplier * 3.0);
+            mult = std::max(22.0, bossSimulationMultiplier * 5.5);
         } else if (isShieldSpear) {
-            mult = std::max(6.0, bossSimulationMultiplier * 1.5);
+            mult = std::max(8.0, bossSimulationMultiplier * 2.0);
         } else if (isBoss) {
-            mult = (bc.floorNum >= 50) ? std::max(7.0, bossSimulationMultiplier * 1.75) : bossSimulationMultiplier;
+            mult = (bc.floorNum >= 50) ? std::max(11.0, bossSimulationMultiplier * 2.75)
+                 : (bc.floorNum >= 30) ? std::max(8.5, bossSimulationMultiplier * 2.1)
+                 : std::max(5.5, bossSimulationMultiplier * 1.35);
         } else if (isElite) {
-            mult = std::max(2.5, bossSimulationMultiplier * 0.625);
+            const bool isDeadlyElite =
+                bc.encounter == MonsterEncounter::SLAVERS ||
+                bc.encounter == MonsterEncounter::BOOK_OF_STABBING ||
+                bc.encounter == MonsterEncounter::REPTOMANCER ||
+                bc.encounter == MonsterEncounter::GREMLIN_NOB;
+            mult = isDeadlyElite ? std::max(4.5, bossSimulationMultiplier * 1.1)
+                                 : std::max(3.0, bossSimulationMultiplier * 0.75);
         }
         const std::int64_t simulationCount = static_cast<std::int64_t>(mult * simulationCountBase);
 
         search::BattleScumSearcher2 searcher(bc);
         searcher.search(simulationCount);
-        // Adaptive Panic Deep Search: if no winning line found yet on a major fight (Boss/Heart/Elite),
-        // immediately extend search on the SAME warm MCTS+TT tree before committing to a step!
-        if (bestOutcomePlayerHp <= 0 && searcher.outcomePlayerHp <= 0 &&
-            (isHeart || isShieldSpear || isBoss || isElite)) {
-            searcher.search(simulationCount / 2);
+        // Smart Adaptive Panic Deep Search: if NO winning line has been found yet on a lethal-stakes fight
+        // (Heart / Boss / Shield&Spear / Elite), extend search on the SAME warm MCTS+TT tree!
+        // Costs ZERO extra time whenever a winning line is already found!
+        if (bestOutcomePlayerHp <= 0 && searcher.outcomePlayerHp <= 0) {
+            if (isHeart) {
+                searcher.search(simulationCount); // 2x total on losing Heart node
+            } else if (isBoss || isShieldSpear) {
+                searcher.search((simulationCount * 3) / 4);
+            } else if (isElite) {
+                searcher.search(simulationCount / 2);
+            }
         }
 
         // Compare full SL evaluation value (HP + post-battle healing + potions + relic counters + meta-scaling)!

@@ -15,18 +15,22 @@ if os.name == "nt" and os.path.isdir(r"C:\msys64\ucrt64\bin"):
 try:
     import slaythespire as sts
     LIGHTSPEED_AVAILABLE = True
-    _COMBAT_NN_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "policies", "combat_puct_nn.bin")
-    if os.path.isfile(_COMBAT_NN_BIN):
-        if hasattr(sts, "load_combat_nn_bytes"):
-            with open(_COMBAT_NN_BIN, "rb") as _nn_f:
-                sts.load_combat_nn_bytes(_nn_f.read())
-        elif hasattr(sts, "load_combat_nn"):
-            try:
-                _rel_nn = os.path.relpath(_COMBAT_NN_BIN)
-            except ValueError:
-                _rel_nn = _COMBAT_NN_BIN
-            if not sts.load_combat_nn(_rel_nn):
-                sts.load_combat_nn(_COMBAT_NN_BIN)
+    _POLICY_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "policies")
+    _nn_mode = os.environ.get("STS_NN_MODE", "v2").lower()
+    _nn_files = ("combat_puct_nn.bin", "combat_puct_nn_v2.bin") if _nn_mode == "v2" else ("combat_puct_nn.bin",)
+    for _nn_name in _nn_files:
+        _COMBAT_NN_BIN = os.path.join(_POLICY_DIR, _nn_name)
+        if os.path.isfile(_COMBAT_NN_BIN):
+            if hasattr(sts, "load_combat_nn_bytes"):
+                with open(_COMBAT_NN_BIN, "rb") as _nn_f:
+                    sts.load_combat_nn_bytes(_nn_f.read())
+            elif hasattr(sts, "load_combat_nn"):
+                try:
+                    _rel_nn = os.path.relpath(_COMBAT_NN_BIN)
+                except ValueError:
+                    _rel_nn = _COMBAT_NN_BIN
+                if not sts.load_combat_nn(_rel_nn):
+                    sts.load_combat_nn(_COMBAT_NN_BIN)
 except ImportError:
     sts = None
     LIGHTSPEED_AVAILABLE = False

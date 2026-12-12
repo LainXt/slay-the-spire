@@ -11,7 +11,7 @@
 
 using namespace sts;
 
-std::int64_t simulationIdx = 0; // for debugging
+thread_local std::int64_t simulationIdx = 0; // for debugging (thread-safe across 16 C++ GPU MCTS threads!)
 
 namespace sts::search {
     thread_local search::BattleScumSearcher2 *g_debug_scum_search;
@@ -122,8 +122,179 @@ void search::BattleScumSearcher2::search(int64_t simulations) {
         return;
     }
 
+    if (GpuBatchBroker::global().isActive()) {
+        searchBatchedGpu(simulations, 16);
+        return;
+    }
+
     for (std::int64_t simCount = 0; simCount < simulations; ++simCount) {
         step();
+    }
+}
+
+void search::BattleScumSearcher2::searchBatchedGpu(int64_t simulations, int batchSize) {
+    struct PendingLeaf {
+        std::vector<Node *> stack;
+        std::vector<Action> actions;
+        BattleContext state;
+        Node *leaf = nullptr;
+    };
+
+    std::vector<PendingLeaf> pending;
+    pending.reserve(static_cast<std::size_t>(batchSize));
+    std::vector<std::int32_t> batchInts;
+    std::vector<float> batchFloats;
+    std::vector<float> batchOut;
+    std::vector<Action> tmpActs;
+    tmpActs.reserve(GpuPackedSchema::MAX_ACTIONS);
+
+    auto revertVirtualLoss = [](const std::vector<Node *> &stk) {
+        for (Node *n : stk) {
+            if (n->virtualLoss > 0) --n->virtualLoss;
+        }
+    };
+
+    // Step 0: Evaluate root node with RTX 4060 GPU immediately BEFORE batched descents
+    // so sim 1..N never descend blindly through uniform un-evaluated root priors!
+    if (root.edges.empty() && rootState->inputState == InputState::PLAYER_NORMAL) {
+        ++simulationIdx;
+        enumerateActionsForNode(root, *rootState, false);
+        if (root.edges.size() > 1) {
+            batchInts.resize(GpuPackedSchema::INT_ROW_DIM);
+            batchFloats.resize(GpuPackedSchema::FLOAT_ROW_DIM);
+            batchOut.resize(GpuPackedSchema::OUT_ROW_DIM);
+            tmpActs.clear();
+            for (const auto &e : root.edges) tmpActs.push_back(e.action);
+            extractGpuPackedRow(*rootState, tmpActs, batchInts.data(), batchFloats.data());
+            if (GpuBatchBroker::global().submitAndWait(batchInts.data(), batchFloats.data(), batchOut.data(), 1)) {
+                const int k = std::min<int>(static_cast<int>(root.edges.size()), GpuPackedSchema::MAX_ACTIONS);
+                float pSum = 0.0f;
+                for (int i = 0; i < k; ++i) {
+                    const float p = std::max(1e-5f, batchOut[i]);
+                    root.edges[i].prior = p;
+                    pSum += p;
+                }
+                if (pSum > 1e-6f) {
+                    const float inv = 1.0f / pSum;
+                    for (int i = 0; i < k; ++i) root.edges[i].prior *= inv;
+                }
+                root.nnValue = batchOut[GpuPackedSchema::MAX_ACTIONS];
+                root.nnRunValue = batchOut[GpuPackedSchema::MAX_ACTIONS + 1];
+            }
+        }
+    }
+
+    std::int64_t simCount = 0;
+    while (simCount < simulations) {
+        pending.clear();
+        batchInts.clear();
+        batchFloats.clear();
+
+        const int curBatch = static_cast<int>(std::min<std::int64_t>(batchSize, simulations - simCount));
+        for (int b = 0; b < curBatch; ++b) {
+            std::vector<Node *> stk = {&root};
+            std::vector<Action> actStk;
+            actStk.reserve(32);
+            BattleContext curState = *rootState;
+            ++root.virtualLoss;
+
+            while (true) {
+                auto &curNode = *stk.back();
+                if (isTerminalState(curState)) {
+                    revertVirtualLoss(stk);
+                    updateFromPlayout(stk, actStk, curState);
+                    ++simCount;
+                    break;
+                }
+                const bool isLeaf = curNode.edges.empty();
+                if (isLeaf) {
+                    ++simulationIdx;
+                    // Two-Tier Hierarchical GPU+CPU MCTS:
+                    // Tier 1 (depth <= 3 OR hot branch parentVisits >= 8): RTX 4060 1M-param Card-Attention FiLM net.
+                    // Tier 2 (deep 1-visit throwaway leaves): instant 10us C++ CombatNN + immediate playout!
+                    const int depth = static_cast<int>(stk.size()) - 1;
+                    const std::int64_t parentVisits = (stk.size() >= 2) ? stk[stk.size() - 2]->simulationCount : 999999;
+                    const bool wantGpuTier = (curState.inputState == InputState::PLAYER_NORMAL && (depth <= 3 || parentVisits >= 8));
+                    enumerateActionsForNode(curNode, curState, !wantGpuTier);
+                    if (wantGpuTier && curNode.edges.size() > 1) {
+                        const std::size_t rowIdx = pending.size();
+                        batchInts.resize((rowIdx + 1) * GpuPackedSchema::INT_ROW_DIM);
+                        batchFloats.resize((rowIdx + 1) * GpuPackedSchema::FLOAT_ROW_DIM);
+                        tmpActs.clear();
+                        for (const auto &e : curNode.edges) tmpActs.push_back(e.action);
+                        extractGpuPackedRow(
+                            curState,
+                            tmpActs,
+                            batchInts.data() + rowIdx * GpuPackedSchema::INT_ROW_DIM,
+                            batchFloats.data() + rowIdx * GpuPackedSchema::FLOAT_ROW_DIM);
+                        pending.push_back({std::move(stk), std::move(actStk), std::move(curState), &curNode});
+                    } else {
+                        const auto selectIdx = selectFirstActionForLeafNode(curNode);
+                        auto &edgeTaken = curNode.edges[selectIdx];
+                        edgeTaken.action.execute(curState);
+                        if (edgeTaken.node.stateHash == 0 && !isTerminalState(curState)) {
+                            edgeTaken.node.stateHash = hashBattleState(curState);
+                        }
+                        actStk.push_back(edgeTaken.action);
+                        stk.push_back(&edgeTaken.node);
+                        revertVirtualLoss(stk);
+                        playoutRandom(curState, actStk);
+                        updateFromPlayout(stk, actStk, curState);
+                        ++simCount;
+                    }
+                    break;
+                } else {
+                    const auto selectIdx = selectBestEdgeToSearch(curNode);
+                    auto &edgeTaken = curNode.edges[selectIdx];
+                    edgeTaken.action.execute(curState);
+                    if (edgeTaken.node.stateHash == 0 && !isTerminalState(curState)) {
+                        edgeTaken.node.stateHash = hashBattleState(curState);
+                    }
+                    actStk.push_back(edgeTaken.action);
+                    ++edgeTaken.node.virtualLoss;
+                    stk.push_back(&edgeTaken.node);
+                }
+            }
+        }
+
+        if (!pending.empty()) {
+            const int nPend = static_cast<int>(pending.size());
+            batchOut.resize(static_cast<std::size_t>(nPend) * GpuPackedSchema::OUT_ROW_DIM);
+            const bool gpuOk = GpuBatchBroker::global().submitAndWait(
+                batchInts.data(), batchFloats.data(), batchOut.data(), nPend);
+
+            for (int r = 0; r < nPend; ++r) {
+                auto &item = pending[r];
+                if (gpuOk) {
+                    const float *rowOut = batchOut.data() + static_cast<std::size_t>(r) * GpuPackedSchema::OUT_ROW_DIM;
+                    const int k = std::min<int>(static_cast<int>(item.leaf->edges.size()), GpuPackedSchema::MAX_ACTIONS);
+                    float pSum = 0.0f;
+                    for (int i = 0; i < k; ++i) {
+                        const float p = std::max(1e-5f, rowOut[i]);
+                        item.leaf->edges[i].prior = p;
+                        pSum += p;
+                    }
+                    if (pSum > 1e-6f) {
+                        const float inv = 1.0f / pSum;
+                        for (int i = 0; i < k; ++i) item.leaf->edges[i].prior *= inv;
+                    }
+                    item.leaf->nnValue = rowOut[GpuPackedSchema::MAX_ACTIONS];
+                    item.leaf->nnRunValue = rowOut[GpuPackedSchema::MAX_ACTIONS + 1];
+                }
+                const auto selectIdx = selectFirstActionForLeafNode(*item.leaf);
+                auto &edgeTaken = item.leaf->edges[selectIdx];
+                edgeTaken.action.execute(item.state);
+                if (edgeTaken.node.stateHash == 0 && !isTerminalState(item.state)) {
+                    edgeTaken.node.stateHash = hashBattleState(item.state);
+                }
+                item.actions.push_back(edgeTaken.action);
+                item.stack.push_back(&edgeTaken.node);
+                revertVirtualLoss(item.stack);
+                playoutRandom(item.state, item.actions);
+                updateFromPlayout(item.stack, item.actions, item.state);
+                ++simCount;
+            }
+        }
     }
 }
 
@@ -238,6 +409,13 @@ double search::BattleScumSearcher2::evaluateEdge(const search::BattleScumSearche
         const double blended = 0.60 * maxE + 0.40 * avgE;
         const double evalRange = std::max(1e-6, bestActionValue - minActionValue);
         qualityValue = (blended - minActionValue) / evalRange;
+    }
+    if (edge.node.virtualLoss > 0) {
+        // AlphaZero Virtual Loss: temporarily penalize in-flight branches so parallel GPU batch descents fan out!
+        const double v = static_cast<double>(effVisits);
+        const double vl = static_cast<double>(edge.node.virtualLoss);
+        qualityValue *= (v / (v + vl));
+        effVisits += edge.node.virtualLoss;
     }
 
     double explorationValue = 0.0;
@@ -522,10 +700,22 @@ void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vecto
             } else if (cardCount > 0 && roll < 97) {
                 const bool keepBlock = state.player.hasStatus<PlayerStatus::BARRICADE>() || state.player.hasRelic<RelicId::CALIPERS>();
                 const bool heartCapped = isHeart && state.monsters.monsterCount > 0 && state.monsters.arr[0].uniquePower1 == 0;
-                const bool hasLongCorruptionSupport =
+                bool hasLongCorruptionSupport =
                     state.player.hasStatus<PlayerStatus::BARRICADE>() ||
                     state.player.hasStatus<PlayerStatus::FEEL_NO_PAIN>() ||
+                    state.player.hasStatus<PlayerStatus::DARK_EMBRACE>() ||
                     state.player.hasRelic<RelicId::DEAD_BRANCH>();
+                if (!hasLongCorruptionSupport && isMajorFight && state.turn <= 2) {
+                    auto isSupp = [](CardId id) {
+                        return id == CardId::BARRICADE || id == CardId::FEEL_NO_PAIN || id == CardId::DARK_EMBRACE;
+                    };
+                    for (int hi = 0; hi < state.cards.cardsInHand && !hasLongCorruptionSupport; ++hi) {
+                        if (isSupp(state.cards.hand[hi].getId())) hasLongCorruptionSupport = true;
+                    }
+                    for (const auto &dc : state.cards.drawPile) {
+                        if (isSupp(dc.getId())) { hasLongCorruptionSupport = true; break; }
+                    }
+                }
 
                 // Scan encounter-specific monster mechanics once per ply (O(monsterCount), ~5ns).
                 bool anyAttacking = false;
@@ -657,7 +847,7 @@ void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vecto
                         score += 55; // Disarm on Heart saves 30-45 damage EVERY cycle!
                     }
 
-                    // 4. 1-Turn Lethal detection & Vulnerable ordering
+                    // 4. 1-Turn Lethal detection, Multi-Monster Focus Fire, Champ 50% Phase Guard & Vulnerable ordering
                     if (ctype == CardType::ATTACK && !heartCapped) {
                         const int tIdx = c.requiresTarget() ? act.getTargetIdx() : 0;
                         if (tIdx >= 0 && tIdx < state.monsters.monsterCount && state.monsters.arr[tIdx].isAlive()) {
@@ -669,13 +859,51 @@ void search::BattleScumSearcher2::playoutRandom(BattleContext &state, std::vecto
                                     killBonus += 45;
                                 }
                                 score += killBonus;
-                            } else if (m.vulnerable == 0 && hasPlayableVuln) {
-                                if (cid == CardId::BASH || cid == CardId::UPPERCUT || cid == CardId::THUNDERCLAP) {
-                                    score += 32;
+                            } else {
+                                if (m.vulnerable == 0 && hasPlayableVuln) {
+                                    if (cid == CardId::BASH || cid == CardId::UPPERCUT || cid == CardId::THUNDERCLAP) {
+                                        score += 32;
+                                    }
+                                }
+                                // Grandmaster A20 Priority Target Selection in Multi-Monster Fights
+                                if (state.monsters.monstersAlive > 1 && c.requiresTarget()) {
+                                    switch (m.id) {
+                                        case MonsterId::DONU: score += 48; break;           // Kill Donu first before +3 Str snowballs!
+                                        case MonsterId::RED_SLAVER: score += 55; break;     // Kill Red Slaver before Entangled!
+                                        case MonsterId::BLUE_SLAVER: score += 28; break;    // Kill Blue Slaver before Taskmaster!
+                                        case MonsterId::MYSTIC: score += 52; break;         // Kill Healer before +20 HP/turn loop!
+                                        case MonsterId::DAGGER: score += 65; break;         // Kill Reptomancer Daggers before 25-dmg Explode!
+                                        case MonsterId::SPIRE_SPEAR: score += 14; break;    // Slight edge to Spear without forcing bad Heart HP entry!
+                                        case MonsterId::SENTRY:
+                                            if (state.encounter == MonsterEncounter::SENTRY_AND_SPHERE) score += 45;
+                                            break;
+                                        case MonsterId::TORCH_HEAD:
+                                            if (m.isAttacking()) score += 32;
+                                            break;
+                                        default: break;
+                                    }
+                                }
+                                // Grandmaster A20 The Champ 50% Phase-2 Guard: avoid triggering Execute before scaling!
+                                if (m.id == MonsterId::THE_CHAMP && m.curHp > m.maxHp / 2) {
+                                    const int postHp = m.curHp - std::max(0, estDmg - m.block);
+                                    const bool hasChampScaling =
+                                        state.player.strength >= 8 ||
+                                        state.player.hasStatus<PlayerStatus::BARRICADE>() ||
+                                        state.player.hasStatus<PlayerStatus::DEMON_FORM>();
+                                    if (postHp <= m.maxHp / 2 && postHp > 75 && !hasChampScaling && state.turn < 7) {
+                                        score -= 52;
+                                    }
                                 }
                             }
                         }
                     } else if ((cid == CardId::SHOCKWAVE || cid == CardId::TRIP) && hasPlayableAttack) {
+                        score += 32;
+                    }
+                    // Vs The Champ Phase 1 (>50% HP): strongly prioritize scaling Powers/Strength before splitting!
+                    if (state.encounter == MonsterEncounter::CHAMP &&
+                        state.monsters.monsterCount > 0 &&
+                        state.monsters.arr[0].curHp > state.monsters.arr[0].maxHp / 2 &&
+                        (ctype == CardType::POWER || cid == CardId::SPOT_WEAKNESS || cid == CardId::LIMIT_BREAK)) {
                         score += 32;
                     }
 
@@ -1292,7 +1520,19 @@ double search::BattleScumSearcher2::evaluateEndState(const BattleContext &bc) {
         double aliveScore = bc.monsters.monstersAlive * -4.0;
 
         // Never reward dying with unused potions; strongly reward chipping down boss HP, killing adds, and surviving multi-turn nukes.
-        return (1.0 - getNonMinionMonsterCurHpRatio(bc)) * 28.0 + aliveScore + energyPenalty + drawBonus + (bc.turn * 1.5);
+        double heartSetup = 0.0;
+        if (isHeart) {
+            if (bc.player.hasStatus<PlayerStatus::BARRICADE>()) heartSetup += 2.2;
+            if (bc.player.hasStatus<PlayerStatus::FEEL_NO_PAIN>()) heartSetup += 2.2;
+            if (bc.player.hasStatus<PlayerStatus::DARK_EMBRACE>()) heartSetup += 2.0;
+            if (bc.player.hasStatus<PlayerStatus::CORRUPTION>()) heartSetup += 1.6;
+            if (bc.player.hasStatus<PlayerStatus::DEMON_FORM>()) heartSetup += 2.2;
+            if (bc.player.strength > 0) heartSetup += std::min(4.0, bc.player.strength * 0.30);
+            if (bc.monsters.monsterCount > 0 && bc.monsters.arr[0].strength < 0) {
+                heartSetup += std::min(3.5, -bc.monsters.arr[0].strength * 0.45);
+            }
+        }
+        return (1.0 - getNonMinionMonsterCurHpRatio(bc)) * 28.0 + aliveScore + energyPenalty + drawBonus + (bc.turn * 1.5) + heartSetup;
     }
 }
 
